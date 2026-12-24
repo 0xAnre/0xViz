@@ -39,13 +39,13 @@ export interface ConnectorMetadata extends ModuleMetadataBase {
   capabilities: readonly DataCapability[]
 }
 
-/** Indicator metadata; typed input/output capabilities belong to a later slice. */
+/** Indicator metadata; typed inputs, parameters and outputs live on the Indicator contract. */
 export interface IndicatorMetadata extends ModuleMetadataBase {
   type: 'indicator'
   capabilities: readonly string[]
 }
 
-/** Drawing Tool metadata; its typed capability contract belongs to a later slice. */
+/** Drawing Tool metadata; lifecycle and interaction hooks live on the DrawingTool contract. */
 export interface DrawingToolMetadata extends ModuleMetadataBase {
   type: 'drawing-tool'
   capabilities: readonly string[]
