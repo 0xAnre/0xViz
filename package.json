@@ -7,10 +7,16 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:connector": "node connectors/binance/connector.test.ts",
+    "typecheck:connector": "tsc --ignoreConfig --noEmit --strict --target ES2022 --module ESNext --moduleResolution bundler --lib ES2022,DOM,DOM.Iterable --allowImportingTsExtensions --isolatedModules --moduleDetection force --skipLibCheck --noUnusedLocals --noUnusedParameters --noFallthroughCasesInSwitch connectors/binance/connector.ts connectors/binance/connector.test.ts"
+  },
+  "overrides": {
+    "ws": "8.23.4"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.2",
+    "ccxt": "4.5.99",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "lucide-react": "^1.96.0",
