@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useRef, useState, type ComponentProps } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ResponsiveGridLayout,
   useContainerWidth,
   type Layout,
   type LayoutItem,
+  type ResponsiveLayouts,
 } from 'react-grid-layout'
 import 'react-grid-layout/css/styles.css'
 import './canvas.css'
 import { BREAKPOINTS, COLS, COMPACTOR, MARGIN, ROW_HEIGHT } from './gridConfig'
+import { applyLgLayout, responsiveLayouts, type LayoutContainer } from './layouts'
 import { installContainerTestHarness } from './testHarness'
 import {
   CONTAINER_CLOSE_CLASS,
@@ -15,6 +17,7 @@ import {
   Container,
 } from '@/container/Container'
 import { createContainerIdentity } from '@/container/identity'
+import { loadLayout, saveLayout, type StoredLayout } from '@/workspace/layoutStorage'
 
 /** 0xDeck shows all eight resize directions. */
 const RESIZE_HANDLES = ['s', 'w', 'e', 'n', 'sw', 'nw', 'se', 'ne'] as const
@@ -27,48 +30,71 @@ const DRAG_CONFIG = {
 
 const RESIZE_CONFIG = { enabled: true, handles: RESIZE_HANDLES }
 
-const DEFAULT_SIZE = { w: 12, h: 18, minW: 4, minH: 4 }
+const DEFAULT_SIZE = { w: 12, h: 18, minW: 4, minH: 4 } as const
 const POSITIONS_PER_ROW = 3
 
-interface GridPlacement {
-  x: number
-  y: number
-  w: number
-  h: number
-  minW: number
-  minH: number
-}
-
-interface ContainerEntry {
-  id: string
+interface ContainerEntry extends LayoutContainer {
   title: string
-  grid: GridPlacement
 }
 
-/**
- * RGL reads `data-grid` from the child element's props to place a new item. The
- * wrapper strips it so it never reaches the DOM, and forwards RGL's clone props
- * (ref, className, style) to the grid item element.
- */
-function GridCell({
-  'data-grid': placement,
-  ...props
-}: ComponentProps<'div'> & { 'data-grid'?: GridPlacement }) {
-  void placement
-  return <div {...props} />
+interface CanvasState {
+  containers: ContainerEntry[]
+  stackOrder: string[]
+}
+
+function toStoredLayout(containers: ContainerEntry[], stackOrder: string[]): StoredLayout {
+  return {
+    containers: containers.map(({ id, title, grid }) => ({
+      id,
+      title,
+      x: grid.x,
+      y: grid.y,
+      w: grid.w,
+      h: grid.h,
+    })),
+    stackOrder: [...stackOrder],
+  }
+}
+
+function fromStoredLayout(stored: StoredLayout): CanvasState {
+  const containers = stored.containers.map(({ id, title, x, y, w, h }) => {
+    // Grid constraints are Canvas-owned and reattached on restore, clamping any
+    // stored value that would violate them.
+    const clampedW = Math.max(w, DEFAULT_SIZE.minW)
+    const clampedH = Math.max(h, DEFAULT_SIZE.minH)
+    return {
+      id,
+      title,
+      grid: {
+        x: Math.max(0, Math.min(x, COLS.lg - clampedW)),
+        y,
+        w: clampedW,
+        h: clampedH,
+        minW: DEFAULT_SIZE.minW,
+        minH: DEFAULT_SIZE.minH,
+      },
+    }
+  })
+  return { containers, stackOrder: [...stored.stackOrder] }
 }
 
 export function Canvas() {
   const { width, containerRef, mounted } = useContainerWidth()
-  const [containers, setContainers] = useState<ContainerEntry[]>([])
-  const [stackOrder, setStackOrder] = useState<string[]>([])
-  const containersRef = useRef<ContainerEntry[]>([])
-  const stackOrderRef = useRef<string[]>([])
+  const [initialCanvas] = useState<CanvasState>(() => fromStoredLayout(loadLayout()))
+  const [containers, setContainers] = useState<ContainerEntry[]>(initialCanvas.containers)
+  const [stackOrder, setStackOrder] = useState<string[]>(initialCanvas.stackOrder)
+  // State and refs change together so handlers and the test harness read current
+  // values immediately, before the next render commits.
+  const containersRef = useRef(containers)
+  const stackOrderRef = useRef(stackOrder)
 
-  // State and refs change together so the test harness reads current values
-  // immediately, before the next render commits.
   const createContainer = useCallback((title?: string) => {
-    const identity = createContainerIdentity()
+    const taken = new Set(containersRef.current.map((entry) => entry.id))
+    // Restored Containers keep their identities across reloads; skip any id the
+    // identity helper would regenerate so a new Container can never collide.
+    let identity = createContainerIdentity()
+    while (taken.has(identity.id)) identity = createContainerIdentity()
+
     const slot = identity.sequence - 1
     const entry: ContainerEntry = {
       id: identity.id,
@@ -86,6 +112,7 @@ export function Canvas() {
     const nextStackOrder = [...stackOrderRef.current, identity.id]
     stackOrderRef.current = nextStackOrder
     setStackOrder(nextStackOrder)
+    saveLayout(toStoredLayout(nextContainers, nextStackOrder))
     return identity.id
   }, [])
 
@@ -96,6 +123,7 @@ export function Canvas() {
     const nextStackOrder = stackOrderRef.current.filter((stackedId) => stackedId !== id)
     stackOrderRef.current = nextStackOrder
     setStackOrder(nextStackOrder)
+    saveLayout(toStoredLayout(nextContainers, nextStackOrder))
   }, [])
 
   const bringToFront = useCallback((id: string) => {
@@ -104,7 +132,21 @@ export function Canvas() {
     const nextStackOrder = [...prev.filter((stackedId) => stackedId !== id), id]
     stackOrderRef.current = nextStackOrder
     setStackOrder(nextStackOrder)
+    saveLayout(toStoredLayout(containersRef.current, nextStackOrder))
   }, [])
+
+  const handleLayoutChange = useCallback(
+    (_layout: Layout, layouts: ResponsiveLayouts) => {
+      // Only the canonical lg layout persists; md/sm are derived and cannot
+      // overwrite the stored placement.
+      const nextContainers = applyLgLayout(containersRef.current, layouts.lg ?? [])
+      if (!nextContainers) return
+      containersRef.current = nextContainers
+      setContainers(nextContainers)
+      saveLayout(toStoredLayout(nextContainers, stackOrderRef.current))
+    },
+    [],
+  )
 
   const handleInteractionStart = useCallback(
     (_layout: Layout, _oldItem: LayoutItem | null, newItem: LayoutItem | null) => {
@@ -120,10 +162,20 @@ export function Canvas() {
         createContainer,
         removeContainer,
         listContainers: () => containersRef.current.map(({ id, title }) => ({ id, title })),
+        layout: () =>
+          containersRef.current.map(({ id, grid }) => ({
+            id,
+            x: grid.x,
+            y: grid.y,
+            w: grid.w,
+            h: grid.h,
+          })),
         stackOrder: () => stackOrderRef.current,
       }),
     [createContainer, removeContainer],
   )
+
+  const layouts = useMemo(() => responsiveLayouts(containers), [containers])
 
   return (
     <div ref={containerRef} className="h-full w-full">
@@ -132,18 +184,19 @@ export function Canvas() {
           width={width}
           breakpoints={BREAKPOINTS}
           cols={COLS}
+          layouts={layouts}
           rowHeight={ROW_HEIGHT}
           margin={MARGIN}
           compactor={COMPACTOR}
           dragConfig={DRAG_CONFIG}
           resizeConfig={RESIZE_CONFIG}
+          onLayoutChange={handleLayoutChange}
           onDragStart={handleInteractionStart}
           onResizeStart={handleInteractionStart}
         >
-          {containers.map(({ id, title, grid }) => (
-            <GridCell
+          {containers.map(({ id, title }) => (
+            <div
               key={id}
-              data-grid={grid}
               className="h-full"
               style={{ zIndex: stackIndex(stackOrder, id) }}
             >
@@ -153,7 +206,7 @@ export function Canvas() {
                 onClose={removeContainer}
                 onInteract={bringToFront}
               />
-            </GridCell>
+            </div>
           ))}
         </ResponsiveGridLayout>
       )}
