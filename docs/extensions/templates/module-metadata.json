@@ -1,0 +1,34 @@
+[
+  {
+    "id": "example-tool",
+    "displayName": "Example Tool",
+    "type": "tool",
+    "version": "0.1.0",
+    "author": "your-handle",
+    "capabilities": [{ "dataType": "trades", "instruments": ["BTCUSDT"] }]
+  },
+  {
+    "id": "example-connector",
+    "displayName": "Example Connector",
+    "type": "connector",
+    "version": "0.1.0",
+    "author": "your-handle",
+    "capabilities": [{ "dataType": "trades", "instruments": ["BTCUSDT"] }]
+  },
+  {
+    "id": "example-indicator",
+    "displayName": "Example Indicator",
+    "type": "indicator",
+    "version": "0.1.0",
+    "author": "your-handle",
+    "capabilities": ["candles-input", "example-output"]
+  },
+  {
+    "id": "example-drawing-tool",
+    "displayName": "Example Drawing Tool",
+    "type": "drawing-tool",
+    "version": "0.1.0",
+    "author": "your-handle",
+    "capabilities": ["example-drawing"]
+  }
+]
