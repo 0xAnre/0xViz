@@ -1,5 +1,5 @@
-/** Data kinds declared by registered modules in this slice. */
-export type DataType = 'trades'
+/** Data kinds declared by registered modules. */
+export type DataType = 'trades' | 'candles'
 
 /** A data type and the instruments a module supports or supplies for it. */
 export interface DataCapability {
