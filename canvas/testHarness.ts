@@ -2,6 +2,7 @@ export interface ContainerTestHarness {
   createContainer: (title?: string) => string
   removeContainer: (id: string) => void
   listContainers: () => { id: string; title: string }[]
+  layout: () => { id: string; x: number; y: number; w: number; h: number }[]
   stackOrder: () => string[]
 }
 
