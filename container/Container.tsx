@@ -1,5 +1,8 @@
 import { XIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
+import { CompatibilityWarning } from '@/ui/compatibility'
+import { devPreviewRequirements } from '@/ui/compatibility/devPreview'
+import { validateCompatibility, type ModuleRequirement } from '@/workspace/validation/validator'
 
 /** Selector RGL uses to start a drag from the Header. */
 export const CONTAINER_DRAG_HANDLE_CLASS = 'container-drag-handle'
@@ -11,6 +14,8 @@ export interface ContainerProps {
   title: string
   onClose: (id: string) => void
   onInteract?: (id: string) => void
+  /** Optional module requirements for the widget hosted in this Container. */
+  requirements?: readonly ModuleRequirement[]
   children?: ReactNode
 }
 
@@ -18,7 +23,14 @@ export interface ContainerProps {
  * Reusable Container frame: Header (title, drag area, close action) and Body.
  * Canvas owns placement and stacking; this component holds no layout state.
  */
-export function Container({ id, title, onClose, onInteract, children }: ContainerProps) {
+export function Container({ id, title, onClose, onInteract, requirements, children }: ContainerProps) {
+  // DEV-only preview fixtures until workspace wiring supplies real requirements.
+  const previewRequirements = import.meta.env.DEV && typeof window !== 'undefined'
+    ? devPreviewRequirements(title, window.location.search)
+    : undefined
+  const effectiveRequirements = requirements ?? previewRequirements
+  const report = effectiveRequirements?.length ? validateCompatibility({ modules: effectiveRequirements }) : null
+
   return (
     <section
       aria-label={title}
@@ -45,6 +57,7 @@ export function Container({ id, title, onClose, onInteract, children }: Containe
         data-container-body=""
         className="min-h-0 flex-1 overflow-auto px-2 pb-2 pt-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
+        {report && <CompatibilityWarning report={report} />}
         {children}
       </div>
     </section>
