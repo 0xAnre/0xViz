@@ -1,4 +1,4 @@
-import { COLS } from '@/canvas/gridConfig'
+import { COLS } from '../canvas/gridConfig.ts'
 
 /** localStorage key owned by 0xViz (distinct from 0xDeck's `0xdeck-workspace`). */
 export const LAYOUT_STORAGE_KEY = '0xviz-layout'
@@ -117,7 +117,7 @@ export function serializeLayout(layout: StoredLayout): string {
   })
 }
 
-function browserStorage(): LayoutStorageLike | null {
+export function browserStorage(): LayoutStorageLike | null {
   try {
     if (typeof window === 'undefined') return null
     return window.localStorage
