@@ -124,9 +124,17 @@ export function createTradesEngine(connectors: readonly Connector[]): TradesEngi
         onError: (error) => deliverError(stream, error),
       })
     } catch (error) {
-      // Roll back so a failed start does not poison later attempts.
-      release(stream, consumer)
-      reportError(listener, error)
+      // A failed start must not leave a dead stream or attached consumers behind,
+      // and every consumer attached at failure time must still be notified.
+      if (streams.get(key) === stream) streams.delete(key)
+      const attachedConsumers = [...stream.consumers]
+      stream.consumers.clear()
+      for (const attachedConsumer of attachedConsumers) {
+        attachedConsumer.active = false
+      }
+      for (const attachedConsumer of attachedConsumers) {
+        reportError(attachedConsumer.listener, error)
+      }
       return INERT_SUBSCRIPTION
     }
     return { unsubscribe: () => release(stream, consumer) }

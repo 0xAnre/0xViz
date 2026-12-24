@@ -23,16 +23,22 @@ class FakeConnector implements Connector {
   readonly identity: ModuleIdentity
   readonly availableData: readonly DataCapability[]
   readonly subscriptions: FakeSubscription[] = []
+  subscribeAttempts = 0
   failNextSubscribe: Error | undefined
+  beforeSubscribeFails: ((listener: TradesListener) => void) | undefined
 
   constructor(id: string, instruments: readonly string[] = ['BTCUSDT', 'ETHUSDT']) {
     this.identity = { id, displayName: id, version: '1.0.0', author: 'test' }
     this.availableData = [{ dataType: 'trades', instruments }]
   }
   subscribeTrades(instrument: string, listener: TradesListener): TradesSubscription {
+    this.subscribeAttempts += 1
     if (this.failNextSubscribe) {
       const error = this.failNextSubscribe
+      const notify = this.beforeSubscribeFails
       this.failNextSubscribe = undefined
+      this.beforeSubscribeFails = undefined
+      notify?.(listener)
       throw error
     }
     const record: FakeSubscription = { instrument, listener, unsubscribes: 0 }
@@ -246,6 +252,97 @@ const BTC_REQUEST: TradesStreamRequest = {
   equal(down.subscriptions.length, 1, 'retry after failed start opens a new subscription')
   retrySub.unsubscribe()
   equal(down.subscriptions[0].unsubscribes, 1, 'retry subscription releases upstream once')
+}
+
+// Synchronous onError before a failed start cannot strand a dead stream or added consumers.
+{
+  const connector = new FakeConnector('sync-error-source')
+  const engine = createTradesEngine([connector])
+  const request: TradesStreamRequest = { ...BTC_REQUEST, connectorId: 'sync-error-source' }
+  const failure = new Error('subscribe failed after synchronous error')
+  connector.failNextSubscribe = failure
+  const first = makeConsumer()
+  const second = makeConsumer()
+  let secondSub: TradesSubscription | undefined
+  const firstListener: TradesListener = {
+    onTrade: first.listener.onTrade,
+    onError: (error) => {
+      first.errors.push(error)
+      if (!secondSub) secondSub = engine.subscribeTrades(request, second.listener)
+    },
+  }
+  connector.beforeSubscribeFails = (listener) => {
+    listener.onError?.(new Error('synchronous transport error'))
+  }
+  const firstSub = engine.subscribeTrades(request, firstListener)
+  equal(connector.subscribeAttempts, 1, 'failed start called connector subscribe once')
+  equal(first.errors.length, 2, 'original consumer receives sync error and failed-start error')
+  equal(messageOf(first.errors[1]), 'subscribe failed after synchronous error', 'original consumer receives failed-start error')
+  equal(second.errors.length, 1, 'reentrant consumer attached to the failed start is notified')
+  equal(second.errors[0], failure, 'reentrant consumer receives the failed-start error')
+  equal(engine.getLastPrice(request), undefined, 'failed stream is removed from Last Price lookup')
+  secondSub?.unsubscribe()
+  firstSub.unsubscribe()
+  equal(secondSub !== undefined, true, 'reentrant consumer subscribed to the in-flight stream')
+  equal(connector.subscriptions.length, 0, 'failed start leaves no retained upstream subscription')
+  const retry = makeConsumer()
+  const retrySub = engine.subscribeTrades(request, retry.listener)
+  equal(
+    connector.subscribeAttempts,
+    2,
+    'later subscribe retries connector.subscribeTrades rather than reusing a dead stream',
+  )
+  equal(connector.subscriptions.length, 1, 'retry creates a fresh upstream subscription')
+  connector.emitTrade(0, makeTrade(47000))
+  equal(retry.trades.length, 1, 'retry consumer receives trades on the fresh stream')
+  equal(second.trades.length, 0, 'failed-start consumer receives no retry trades')
+  equal(engine.getLastPrice(request), 47000, 'retry stream derives Last Price normally')
+  retrySub.unsubscribe()
+  equal(connector.subscriptions[0].unsubscribes, 1, 'retry subscription releases its fresh upstream once')
+}
+
+// Synchronous onTrade before a failed start cannot leave a stale Last Price or dead stream.
+{
+  const connector = new FakeConnector('sync-trade-source')
+  const engine = createTradesEngine([connector])
+  const request: TradesStreamRequest = { ...BTC_REQUEST, connectorId: 'sync-trade-source' }
+  const failure = new Error('subscribe failed after synchronous trade')
+  connector.failNextSubscribe = failure
+  const first = makeConsumer()
+  const second = makeConsumer()
+  let secondSub: TradesSubscription | undefined
+  const firstListener: TradesListener = {
+    onTrade: (trade) => {
+      first.trades.push(trade)
+      if (!secondSub) secondSub = engine.subscribeTrades(request, second.listener)
+    },
+    onError: (error) => { first.errors.push(error) },
+  }
+  connector.beforeSubscribeFails = (listener) => {
+    listener.onTrade(makeTrade(48000))
+  }
+  const firstSub = engine.subscribeTrades(request, firstListener)
+  equal(connector.subscribeAttempts, 1, 'failed start called connector subscribe once after sync trade')
+  equal(first.trades.length, 1, 'original consumer receives synchronous trade during subscribe')
+  equal(secondSub !== undefined, true, 'reentrant consumer attached to the in-flight stream after sync trade')
+  equal(first.errors.length, 1, 'original consumer is notified of the failed start')
+  equal(first.errors[0], failure, 'original consumer receives the failed-start error after sync trade')
+  equal(second.errors.length, 1, 'reentrant consumer is notified of the failed start')
+  equal(second.errors[0], failure, 'reentrant consumer receives the failed-start error after sync trade')
+  equal(engine.getLastPrice(request), undefined, 'failed start exposes no stale Last Price from synchronous trade')
+  secondSub?.unsubscribe()
+  firstSub.unsubscribe()
+  equal(connector.subscriptions.length, 0, 'failed start after sync trade leaves no retained upstream subscription')
+  const retry = makeConsumer()
+  const retrySub = engine.subscribeTrades(request, retry.listener)
+  equal(connector.subscribeAttempts, 2, 'later subscribe retries connector after a failed start with sync trade')
+  equal(connector.subscriptions.length, 1, 'retry after sync-trade failure opens a fresh upstream subscription')
+  equal(engine.getLastPrice(request), undefined, 'retry stream starts without stale Last Price')
+  connector.emitTrade(0, makeTrade(48100))
+  equal(retry.trades.length, 1, 'retry consumer receives trades on the fresh stream after sync trade failure')
+  equal(engine.getLastPrice(request), 48100, 'retry stream derives Last Price from its own trade')
+  retrySub.unsubscribe()
+  equal(connector.subscriptions[0].unsubscribes, 1, 'retry subscription after sync-trade failure releases upstream once')
 }
 
 console.log(`PASS: trades engine checks (${checks} assertions)`)
