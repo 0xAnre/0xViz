@@ -36,7 +36,7 @@
           h('p', { 'data-preview-status': '', className: 'mb-3 text-xs text-muted-foreground' }, 'Visualization preview harness · 7 themes · Line / Area / Bar Sparkline + KPI Card'),
           ...themes.map((theme) => h('section', { key: theme, 'data-theme': theme, 'data-preview-theme': theme, className: sectionClass },
             h('h2', { className: 'mb-2 text-xs font-semibold' }, theme),
-            h('div', { className: grid }, ...variants.map((variant, i) => h(KpiCard, { key: variant, label: `${variant} KPI`, value: values[i], change: changes[i], values: series, sparklineVariant: variant }))),
+            h('div', { className: grid }, ...variants.map((variant, i) => h(KpiCard, { key: variant, label: `${variant} series`, value: values[i], change: changes[i], values: series, sparklineVariant: variant }))),
             h('div', { className: `mt-3 ${grid}` }, ...variants.map((variant) => h(Sparkline, { key: variant, values: series, variant }))),
           )),
         )
