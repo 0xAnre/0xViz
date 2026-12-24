@@ -1,0 +1,8 @@
+/* React Grid Layout animates item positions and container height from its own CSS;
+   v2 exposes no animation prop, so 0xDeck disables item transitions with a CSS
+   override. The container override also removes the grid height transition, so no
+   layout animation runs. */
+.react-grid-layout,
+.react-grid-item {
+  transition: none !important;
+}
