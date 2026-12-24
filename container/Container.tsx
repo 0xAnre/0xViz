@@ -1,0 +1,52 @@
+import { XIcon } from 'lucide-react'
+import type { ReactNode } from 'react'
+
+/** Selector RGL uses to start a drag from the Header. */
+export const CONTAINER_DRAG_HANDLE_CLASS = 'container-drag-handle'
+/** Selector RGL cancels drags on: the close action must not start a drag. */
+export const CONTAINER_CLOSE_CLASS = 'container-close'
+
+export interface ContainerProps {
+  id: string
+  title: string
+  onClose: (id: string) => void
+  onInteract?: (id: string) => void
+  children?: ReactNode
+}
+
+/**
+ * Reusable Container frame: Header (title, drag area, close action) and Body.
+ * Canvas owns placement and stacking; this component holds no layout state.
+ */
+export function Container({ id, title, onClose, onInteract, children }: ContainerProps) {
+  return (
+    <section
+      aria-label={title}
+      data-container-id={id}
+      onPointerDownCapture={() => onInteract?.(id)}
+      className="group/container flex h-full min-h-0 flex-col overflow-hidden rounded-lg bg-card text-xs/relaxed text-card-foreground ring-1 ring-foreground/10"
+    >
+      <header
+        className={`${CONTAINER_DRAG_HANDLE_CLASS} flex shrink-0 cursor-grab items-center gap-1.5 px-2 pb-1 pt-1.5 active:cursor-grabbing`}
+      >
+        <h2 className="min-w-0 max-w-[30%] shrink truncate text-xs font-semibold">{title}</h2>
+        <div className="ml-auto shrink-0">
+          <button
+            type="button"
+            className={`${CONTAINER_CLOSE_CLASS} inline-flex size-5 items-center justify-center rounded-sm opacity-0 transition-opacity hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover/container:opacity-100`}
+            aria-label={`Close ${title}`}
+            onClick={() => onClose(id)}
+          >
+            <XIcon className="size-2.5" aria-hidden="true" />
+          </button>
+        </div>
+      </header>
+      <div
+        data-container-body=""
+        className="min-h-0 flex-1 overflow-auto px-2 pb-2 pt-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
+        {children}
+      </div>
+    </section>
+  )
+}
