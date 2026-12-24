@@ -9,18 +9,89 @@ export interface TradesStreamRequest extends DataSelection {
   settings?: TradesStreamSettings
 }
 
+/**
+ * Maximum recent-trade samples retained per shared Trades stream.
+ * The series window is a fixed ring buffer, so memory stays bounded regardless of trade rate.
+ */
+export const TRADES_SERIES_CAPACITY = 1024
+
+/** One real-time price sample derived from a normalised live Trade. */
+export interface TradesSeriesSample {
+  /** Exchange trade time, milliseconds since Unix epoch (UTC). */
+  readonly timestamp: number
+  /** Execution price in the stream's quote currency per base unit. */
+  readonly price: number
+}
+
+/**
+ * Immutable snapshot of a shared stream's bounded recent-Trades series.
+ * Samples are actual live trades in arrival order, oldest first.
+ */
+export interface TradesSeriesSnapshot {
+  /** Retained live samples ordered oldest first; never more than TRADES_SERIES_CAPACITY. */
+  readonly samples: readonly TradesSeriesSample[]
+  /** Latest actual trade price, or undefined before the stream's first trade. */
+  readonly lastPrice: number | undefined
+}
+
 /** Minimal Shared Trades engine used by Tools and later calculations. */
 export interface TradesEngine {
   /** Subscribes one consumer; starts upstream on the first and reuses it for matching requests. */
   subscribeTrades(request: TradesStreamRequest, consumer: TradesListener): TradesSubscription
   /** Latest trade price derived once per distinct stream, or undefined when inactive. */
   getLastPrice(request: TradesStreamRequest): number | undefined
+  /**
+   * Ordered bounded recent-trade series and Last Price derived once per distinct stream,
+   * or undefined when the stream is inactive. The snapshot is cached between trades and
+   * replaced when a new trade arrives.
+   */
+  getTradesSeries(request: TradesStreamRequest): TradesSeriesSnapshot | undefined
 }
 
 interface StreamConsumer { listener: TradesListener; active: boolean }
-interface SharedTradesStream { key: string; consumers: Set<StreamConsumer>; upstream?: TradesSubscription; lastPrice?: number }
+interface SharedTradesStream {
+  key: string
+  consumers: Set<StreamConsumer>
+  upstream?: TradesSubscription
+  lastPrice?: number
+  samples: Array<TradesSeriesSample | undefined>
+  nextSlot: number
+  size: number
+  cachedSeries?: TradesSeriesSnapshot
+}
 
 const INERT_SUBSCRIPTION: TradesSubscription = { unsubscribe() {} }
+
+function appendSeriesSample(stream: SharedTradesStream, timestamp: number, price: number): void {
+  stream.samples[stream.nextSlot] = Object.freeze({ timestamp, price })
+  stream.nextSlot = (stream.nextSlot + 1) % TRADES_SERIES_CAPACITY
+  if (stream.size < TRADES_SERIES_CAPACITY) stream.size += 1
+  stream.cachedSeries = undefined
+}
+
+function seriesSnapshot(stream: SharedTradesStream): TradesSeriesSnapshot {
+  if (stream.cachedSeries) return stream.cachedSeries
+  const samples: TradesSeriesSample[] = []
+  const start = stream.size < TRADES_SERIES_CAPACITY ? 0 : stream.nextSlot
+  for (let index = 0; index < stream.size; index += 1) {
+    const sample = stream.samples[(start + index) % TRADES_SERIES_CAPACITY]
+    if (sample) samples.push(sample)
+  }
+  const snapshot: TradesSeriesSnapshot = Object.freeze({
+    samples: Object.freeze(samples),
+    lastPrice: stream.lastPrice,
+  })
+  stream.cachedSeries = snapshot
+  return snapshot
+}
+
+function disposeSeries(stream: SharedTradesStream): void {
+  stream.samples.fill(undefined)
+  stream.nextSlot = 0
+  stream.size = 0
+  stream.lastPrice = undefined
+  stream.cachedSeries = undefined
+}
 
 function streamKey(request: TradesStreamRequest): string {
   const settings = request.settings
@@ -56,7 +127,9 @@ export function createTradesEngine(connectors: readonly Connector[]): TradesEngi
 
   function deliverTrade(stream: SharedTradesStream, trade: Trade): void {
     if (streams.get(stream.key) !== stream) return
-    stream.lastPrice = trade.price // derive Last Price once per distinct stream
+    const price = trade.price // derive Last Price and the series sample once per distinct stream
+    stream.lastPrice = price
+    appendSeriesSample(stream, trade.timestamp, price)
     for (const consumer of [...stream.consumers]) {
       if (!stream.consumers.has(consumer)) continue
       try {
@@ -82,6 +155,7 @@ export function createTradesEngine(connectors: readonly Connector[]): TradesEngi
     streams.delete(stream.key)
     const upstream = stream.upstream
     stream.upstream = undefined
+    disposeSeries(stream)
     try {
       upstream?.unsubscribe()
     } catch {
@@ -114,7 +188,13 @@ export function createTradesEngine(connectors: readonly Connector[]): TradesEngi
       )
       return INERT_SUBSCRIPTION
     }
-    const stream: SharedTradesStream = { key, consumers: new Set() }
+    const stream: SharedTradesStream = {
+      key,
+      consumers: new Set(),
+      samples: new Array<TradesSeriesSample | undefined>(TRADES_SERIES_CAPACITY),
+      nextSlot: 0,
+      size: 0,
+    }
     const consumer: StreamConsumer = { listener, active: true }
     stream.consumers.add(consumer)
     streams.set(key, stream)
@@ -132,6 +212,7 @@ export function createTradesEngine(connectors: readonly Connector[]): TradesEngi
       for (const attachedConsumer of attachedConsumers) {
         attachedConsumer.active = false
       }
+      disposeSeries(stream)
       for (const attachedConsumer of attachedConsumers) {
         reportError(attachedConsumer.listener, error)
       }
@@ -140,5 +221,12 @@ export function createTradesEngine(connectors: readonly Connector[]): TradesEngi
     return { unsubscribe: () => release(stream, consumer) }
   }
 
-  return { subscribeTrades, getLastPrice: (request) => streams.get(streamKey(request))?.lastPrice }
+  return {
+    subscribeTrades,
+    getLastPrice: (request) => streams.get(streamKey(request))?.lastPrice,
+    getTradesSeries: (request) => {
+      const stream = streams.get(streamKey(request))
+      return stream ? seriesSnapshot(stream) : undefined
+    },
+  }
 }
