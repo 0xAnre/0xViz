@@ -1,2 +1,8 @@
-export { createTradesEngine } from './tradesEngine.ts'
-export type { TradesEngine, TradesStreamRequest, TradesStreamSettings } from './tradesEngine.ts'
+export { createTradesEngine, TRADES_SERIES_CAPACITY } from './tradesEngine.ts'
+export type {
+  TradesEngine,
+  TradesSeriesSample,
+  TradesSeriesSnapshot,
+  TradesStreamRequest,
+  TradesStreamSettings,
+} from './tradesEngine.ts'
