@@ -1,13 +1,26 @@
-import type { Connector, DataCapability, ModuleIdentity, Trade, TradesListener, TradesSubscription } from '../../contracts/index.ts'
+import type {
+  Candle,
+  CandlesListener,
+  CandlesSubscription,
+  Connector,
+  DataCapability,
+  ModuleIdentity,
+  Timeframe,
+  Trade,
+  TradesListener,
+  TradesSubscription,
+} from '../../contracts/index.ts'
+import { TIMEFRAMES } from '../../contracts/index.ts'
 
 /** Stable identity; mirrors the static registry metadata record for the connector. */
 export const BINANCE_USDM_IDENTITY: ModuleIdentity = {
   id: 'binance-usdm', displayName: 'Binance USD-M', version: '0.1.0', author: '0xViz',
 }
 
-/** Declared capability: USD-M BTCUSDT perpetual public Trades only. */
+/** Declared capabilities: USD-M BTCUSDT perpetual public Trades and Candles. */
 export const BINANCE_USDM_AVAILABLE_DATA: readonly DataCapability[] = [
   { dataType: 'trades', instruments: ['BTCUSDT'] },
+  { dataType: 'candles', instruments: ['BTCUSDT'] },
 ]
 
 const INSTRUMENT = 'BTCUSDT'
@@ -18,6 +31,9 @@ const VENUE = 'binance-usdm'
 export interface BinanceUsdmExchange {
   watchTrades(symbol: string): Promise<readonly unknown[]>
   unWatchTrades?(symbol: string): Promise<unknown>
+  fetchOHLCV(symbol: string, timeframe: string): Promise<readonly unknown[]>
+  watchOHLCV(symbol: string, timeframe: string): Promise<readonly unknown[]>
+  unWatchOHLCV?(symbol: string, timeframe?: string): Promise<unknown>
   close?(): Promise<unknown>
 }
 
@@ -66,7 +82,52 @@ export function normaliseCcxtTrade(raw: unknown, instrument: string): Trade | nu
   return { timestamp, venue: VENUE, symbol: instrument, price, quantity, side, tradeId: id }
 }
 
-export function createBinanceUsdmTradesConnector(options: BinanceUsdmConnectorOptions = {}): Connector {
+const TIMEFRAME_MS: Readonly<Record<Timeframe, number>> = {
+  '1m': 60_000,
+  '5m': 300_000,
+  '15m': 900_000,
+  '30m': 1_800_000,
+  '1h': 3_600_000,
+  '2h': 7_200_000,
+  '4h': 14_400_000,
+  '1d': 86_400_000,
+  '1w': 604_800_000,
+}
+
+function isTimeframe(value: string): value is Timeframe {
+  return (TIMEFRAMES as readonly string[]).includes(value)
+}
+
+function nonNegativeNumber(value: unknown): number | null {
+  if (typeof value !== 'number' && typeof value !== 'string') return null
+  if (typeof value === 'string' && value.trim() === '') return null
+  const numberValue = typeof value === 'number' ? value : Number(value)
+  return Number.isFinite(numberValue) && numberValue >= 0 ? numberValue : null
+}
+
+/**
+ * Maps one CCXT unified OHLCV row [openTime, open, high, low, close, volume] to the Candles contract,
+ * dropping malformed values. CCXT omits close time, so it is derived with Binance's kline convention:
+ * openTime + interval - 1 ms.
+ */
+export function normaliseCcxtCandle(raw: unknown, instrument: string, timeframe: Timeframe): Candle | null {
+  if (instrument !== INSTRUMENT || !isTimeframe(timeframe)) return null
+  if (!Array.isArray(raw) || raw.length < 6) return null
+  const openTime = raw[0]
+  if (typeof openTime !== 'number' || !Number.isSafeInteger(openTime) || openTime < 0) return null
+  const open = positiveNumber(raw[1])
+  const high = positiveNumber(raw[2])
+  const low = positiveNumber(raw[3])
+  const close = positiveNumber(raw[4])
+  const volume = nonNegativeNumber(raw[5])
+  if (open === null || high === null || low === null || close === null || volume === null) return null
+  if (high < low || open < low || open > high || close < low || close > high) return null
+  const closeTime = openTime + TIMEFRAME_MS[timeframe] - 1
+  if (!Number.isSafeInteger(closeTime)) return null
+  return { openTime, closeTime, venue: VENUE, symbol: INSTRUMENT, timeframe, open, high, low, close, volume }
+}
+
+export function createBinanceUsdmConnector(options: BinanceUsdmConnectorOptions = {}): Connector {
   const createExchange = options.createExchange ?? defaultCreateExchange
   const reconnectDelayMs = options.reconnectDelayMs ?? defaultReconnectDelayMs
 
@@ -153,5 +214,106 @@ export function createBinanceUsdmTradesConnector(options: BinanceUsdmConnectorOp
         },
       }
     },
+    async fetchCandleHistory(instrument: string, timeframe: Timeframe): Promise<readonly Candle[]> {
+      if (instrument !== INSTRUMENT) throw new Error(`Unsupported instrument "${instrument}" for ${BINANCE_USDM_IDENTITY.id}.`)
+      if (!isTimeframe(timeframe)) throw new Error(`Unsupported timeframe "${timeframe}" for ${BINANCE_USDM_IDENTITY.id}.`)
+      const client = await createExchange()
+      try {
+        const rows = await client.fetchOHLCV(CCXT_SYMBOL, timeframe)
+        if (!Array.isArray(rows)) throw new Error('CCXT fetchOHLCV returned a non-array response.')
+        const byOpenTime = new Map<number, Candle>()
+        for (const raw of rows) {
+          const candle = normaliseCcxtCandle(raw, INSTRUMENT, timeframe)
+          if (candle !== null) byOpenTime.set(candle.openTime, candle)
+        }
+        return [...byOpenTime.values()].sort((a, b) => a.openTime - b.openTime)
+      } finally {
+        try { await client.close?.() } catch { /* teardown is best effort and must not surface */ }
+      }
+    },
+    subscribeCandles(instrument: string, timeframe: Timeframe, listener: CandlesListener): CandlesSubscription {
+      if (instrument !== INSTRUMENT) throw new Error(`Unsupported instrument "${instrument}" for ${BINANCE_USDM_IDENTITY.id}.`)
+      if (!isTimeframe(timeframe)) throw new Error(`Unsupported timeframe "${timeframe}" for ${BINANCE_USDM_IDENTITY.id}.`)
+      let active = true
+      let activeClient: BinanceUsdmExchange | undefined
+      let wakeRetry: (() => void) | undefined
+      const closedClients = new WeakSet<BinanceUsdmExchange>()
+
+      const notifyError = (error: unknown): void => {
+        try { listener.onError?.(error) } catch { /* listener exceptions must not break the loop */ }
+      }
+
+      const closeClient = async (client: BinanceUsdmExchange): Promise<void> => {
+        if (closedClients.has(client)) return
+        closedClients.add(client)
+        try { await client.close?.() } catch { /* teardown is best effort and must not surface */ }
+      }
+
+      const stopClient = (client: BinanceUsdmExchange): void => {
+        try {
+          const unsubscribe = client.unWatchOHLCV?.(CCXT_SYMBOL, timeframe)
+          if (unsubscribe) void Promise.resolve(unsubscribe).catch(() => {})
+        } catch { /* transport may already be closed; close() is the hard stop */ }
+        void closeClient(client)
+      }
+
+      const waitRetry = (ms: number): Promise<void> =>
+        new Promise((resolve) => {
+          if (!active || ms <= 0) return resolve()
+          const timer = setTimeout(() => { wakeRetry = undefined; resolve() }, ms)
+          wakeRetry = () => { clearTimeout(timer); wakeRetry = undefined; resolve() }
+        })
+
+      const deliver = (raw: unknown): void => {
+        const candle = normaliseCcxtCandle(raw, instrument, timeframe)
+        if (candle === null) return
+        try { listener.onCandle(candle) } catch (error) { notifyError(error) }
+      }
+
+      const run = async (): Promise<void> => {
+        let attempt = 0
+        while (active) {
+          let client: BinanceUsdmExchange | undefined
+          try {
+            client = await createExchange()
+            if (!active) break
+            activeClient = client
+            while (active) {
+              const batch = await client.watchOHLCV(CCXT_SYMBOL, timeframe)
+              if (!active) break
+              attempt = 0
+              if (!Array.isArray(batch)) continue
+              for (const raw of batch) deliver(raw)
+            }
+          } catch (error) {
+            if (active) notifyError(error)
+          } finally {
+            if (client) {
+              if (activeClient === client) activeClient = undefined
+              await closeClient(client)
+            }
+          }
+          if (!active) break
+          await waitRetry(reconnectDelayMs(attempt))
+          attempt += 1
+        }
+      }
+
+      void run().catch((error) => { if (active) notifyError(error) })
+
+      return {
+        unsubscribe(): void {
+          if (!active) return
+          active = false
+          wakeRetry?.()
+          const client = activeClient
+          activeClient = undefined
+          if (client) stopClient(client)
+        },
+      }
+    },
   }
 }
+
+/** Backwards-compatible alias from the Trades-only connector; now exposes the full Connector. */
+export const createBinanceUsdmTradesConnector = createBinanceUsdmConnector
