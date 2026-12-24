@@ -1,3 +1,5 @@
+/* react-grid-layout — keep minimal overrides only, matching 0xDeck's App.css. */
+
 /* React Grid Layout animates item positions and container height from its own CSS;
    v2 exposes no animation prop, so 0xDeck disables item transitions with a CSS
    override. The container override also removes the grid height transition, so no
@@ -5,4 +7,99 @@
 .react-grid-layout,
 .react-grid-item {
   transition: none !important;
+}
+
+.react-grid-item.resizing,
+.react-grid-item.react-draggable-dragging {
+  z-index: 100 !important;
+}
+
+.react-grid-item.react-grid-placeholder {
+  opacity: 0 !important;
+  background: transparent !important;
+  border: none !important;
+}
+
+/* Resize handles stay invisible but interactive across all eight directions. */
+.react-resizable-handle {
+  opacity: 0 !important;
+  background-image: none !important;
+  padding: 0 !important;
+  transform: none !important;
+  z-index: 50;
+  pointer-events: auto !important;
+}
+
+.react-resizable-handle:hover {
+  opacity: 0 !important;
+}
+
+.react-resizable-handle::after {
+  display: none !important;
+}
+
+.react-grid-item > .react-resizable-handle.react-resizable-handle-w {
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 12px;
+  height: auto !important;
+  margin-top: 0 !important;
+  cursor: ew-resize;
+}
+
+.react-grid-item > .react-resizable-handle.react-resizable-handle-e {
+  right: 0;
+  left: auto;
+  top: 0;
+  bottom: 0;
+  width: 12px;
+  height: auto !important;
+  margin-top: 0 !important;
+  cursor: ew-resize;
+}
+
+.react-grid-item > .react-resizable-handle.react-resizable-handle-n {
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 12px;
+  width: auto !important;
+  margin-left: 0 !important;
+  cursor: ns-resize;
+}
+
+.react-grid-item > .react-resizable-handle.react-resizable-handle-s {
+  bottom: 0;
+  top: auto;
+  left: 0;
+  right: 0;
+  height: 12px;
+  width: auto !important;
+  margin-left: 0 !important;
+  cursor: ns-resize;
+}
+
+.react-grid-item > .react-resizable-handle.react-resizable-handle-se,
+.react-grid-item > .react-resizable-handle.react-resizable-handle-sw,
+.react-grid-item > .react-resizable-handle.react-resizable-handle-ne,
+.react-grid-item > .react-resizable-handle.react-resizable-handle-nw {
+  width: 12px;
+  height: 12px;
+}
+
+.react-grid-item > .react-resizable-handle.react-resizable-handle-se {
+  cursor: se-resize;
+}
+
+.react-grid-item > .react-resizable-handle.react-resizable-handle-sw {
+  cursor: sw-resize;
+}
+
+.react-grid-item > .react-resizable-handle.react-resizable-handle-ne {
+  cursor: ne-resize;
+}
+
+.react-grid-item > .react-resizable-handle.react-resizable-handle-nw {
+  cursor: nw-resize;
 }
