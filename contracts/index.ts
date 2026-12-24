@@ -1,5 +1,20 @@
 /** Shared contract barrel; importing it typechecks every contract module. */
-export type { Connector, TradesListener, TradesSubscription } from './connector.ts'
+export type { Candle, Timeframe } from './candles.ts'
+export { TIMEFRAMES } from './candles.ts'
+export type {
+  CandleSeriesEngine,
+  CandleSeriesListener,
+  CandleSeriesRequest,
+  CandleSeriesSubscription,
+} from './candleSeries.ts'
+export { candleSeriesKey } from './candleSeries.ts'
+export type {
+  CandlesListener,
+  CandlesSubscription,
+  Connector,
+  TradesListener,
+  TradesSubscription,
+} from './connector.ts'
 export type {
   ConnectorMetadata,
   DataCapability,
