@@ -1,4 +1,9 @@
 /** Shared contract barrel; importing it typechecks every contract module. */
+export type {
+  AnalysisPoint, AnalysisSeries, AnalysisSeriesDescriptor, AnalysisSeriesKind,
+  AnalysisSettings, ChartPlacement, LayerAttachment, NumericTolerance,
+  ReferenceDataset, ValidationRecord,
+} from './analysis.ts'
 export type { Candle, Timeframe } from './candles.ts'
 export { TIMEFRAMES } from './candles.ts'
 export type {
@@ -15,6 +20,14 @@ export type {
   TradesListener,
   TradesSubscription,
 } from './connector.ts'
+export type {
+  Drawing, DrawingHandle, DrawingOperations, DrawingPoint, DrawingRecord, DrawingSelection, DrawingTool,
+} from './drawing.ts'
+export { DRAWING_RECORD_VERSION } from './drawing.ts'
+export type {
+  Indicator, IndicatorCalculation, IndicatorInput, IndicatorOutput,
+  IndicatorParameterDefinition, IndicatorParameters, IndicatorValue,
+} from './indicator.ts'
 export type {
   ConnectorMetadata,
   DataCapability,
