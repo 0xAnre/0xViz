@@ -17,6 +17,8 @@ export type {
   CandlesListener,
   CandlesSubscription,
   Connector,
+  OrderBookListener,
+  OrderBookSubscription,
   TradesListener,
   TradesSubscription,
 } from './connector.ts'
@@ -42,6 +44,7 @@ export type {
   ToolMetadata,
 } from './module.ts'
 export type { OpenInterest } from './openInterest.ts'
+export type { OrderBook, OrderBookCapability, OrderBookLevel } from './orderBook.ts'
 export type { PolymarketInstrument, PolymarketMarket } from './polymarket.ts'
 export type { Tool, ToolSize, ToolViewProps } from './tool.ts'
 export type { Trade, TradeSide } from './trades.ts'

@@ -8,6 +8,11 @@ import type {
   FundingRate,
   ModuleIdentity,
   OpenInterest,
+  OrderBook,
+  OrderBookCapability,
+  OrderBookLevel,
+  OrderBookListener,
+  OrderBookSubscription,
   Timeframe,
   Trade,
   TradesListener,
@@ -29,14 +34,20 @@ export const BINANCE_USDM_AVAILABLE_DATA: readonly DataCapability[] = [
   { dataType: 'candles', instruments: ['BTCUSDT'] },
 ]
 
-/** Extended capabilities: base Connector data plus declared #65 Open Interest and Funding Rate for BTCUSDT. */
-export type BinanceUsdmExtendedDataType = DataType | BinanceUsdmDerivativeDataType
+/** Declared extended Order Book capability: USD-M BTCUSDT perpetual. */
+export const BINANCE_USDM_ORDER_BOOK_DATA: readonly OrderBookCapability[] = [
+  { dataType: 'orderBook', instruments: ['BTCUSDT'] },
+]
+
+/** Extended capabilities: base Connector data plus declared Order Book, #65 Open Interest and Funding Rate for BTCUSDT. */
+export type BinanceUsdmExtendedDataType = DataType | BinanceUsdmDerivativeDataType | 'orderBook'
 export interface BinanceUsdmExtendedDataCapability {
   readonly dataType: BinanceUsdmExtendedDataType
   readonly instruments: readonly string[]
 }
 export const BINANCE_USDM_EXTENDED_AVAILABLE_DATA: readonly BinanceUsdmExtendedDataCapability[] = [
   ...BINANCE_USDM_AVAILABLE_DATA,
+  ...BINANCE_USDM_ORDER_BOOK_DATA,
   { dataType: 'openInterest', instruments: ['BTCUSDT'] },
   { dataType: 'fundingRate', instruments: ['BTCUSDT'] },
 ]
@@ -52,6 +63,8 @@ export interface BinanceUsdmExchange {
   fetchOHLCV(symbol: string, timeframe: string): Promise<readonly unknown[]>
   watchOHLCV(symbol: string, timeframe: string): Promise<readonly unknown[]>
   unWatchOHLCV?(symbol: string, timeframe?: string): Promise<unknown>
+  watchOrderBook?(symbol: string): Promise<unknown>
+  unWatchOrderBook?(symbol: string): Promise<unknown>
   // CCXT unified REST snapshots for the derivative capabilities.
   fetchOpenInterest?(symbol: string): Promise<unknown>
   fetchFundingRate?(symbol: string): Promise<unknown>
@@ -72,9 +85,10 @@ export interface OpenInterestSubscription { unsubscribe(): void }
 export interface FundingRateListener { onFundingRate(fundingRate: FundingRate): void; onError?(error: unknown): void }
 export interface FundingRateSubscription { unsubscribe(): void }
 
-/** Extended Connector contract with declared #65 Open Interest and Funding Rate capabilities. */
+/** Extended Connector contract with declared Order Book, #65 Open Interest and Funding Rate capabilities. */
 export interface BinanceUsdmConnector extends Connector {
   readonly extendedAvailableData: readonly BinanceUsdmExtendedDataCapability[]
+  readonly orderBookAvailableData: readonly OrderBookCapability[]
   subscribeOpenInterest(instrument: string, listener: OpenInterestListener): OpenInterestSubscription
   subscribeFundingRate(instrument: string, listener: FundingRateListener): FundingRateSubscription
 }
@@ -89,10 +103,11 @@ const binanceUsdmLoader = createCcxtLazyLoader<BinanceUsdmExchange>(() => import
 /** Lazily creates a CCXT Pro Binance USD-M client at stream or fetch use time. */
 async function defaultCreateExchange(): Promise<BinanceUsdmExchange> {
   const exchange = await binanceUsdmLoader.create()
-  const unwatch = exchange.unWatchOHLCV?.bind(exchange), closeExchange = exchange.close?.bind(exchange)
+  const unwatchOhlcv = exchange.unWatchOHLCV?.bind(exchange), unwatchOrderBook = exchange.unWatchOrderBook?.bind(exchange), closeExchange = exchange.close?.bind(exchange)
   let pendingUnwatch: Promise<unknown> | undefined
   // CCXT's async unWatch sends after close() otherwise; settle unsubscribe first (bounded fallback).
-  if (unwatch) exchange.unWatchOHLCV = (symbol, timeframe) => (pendingUnwatch = Promise.resolve(unwatch(symbol, timeframe)).catch(() => {}))
+  if (unwatchOhlcv) exchange.unWatchOHLCV = (symbol, timeframe) => (pendingUnwatch = Promise.resolve(unwatchOhlcv(symbol, timeframe)).catch(() => {}))
+  if (unwatchOrderBook) exchange.unWatchOrderBook = (symbol) => (pendingUnwatch = Promise.resolve(unwatchOrderBook(symbol)).catch(() => {}))
   if (closeExchange) exchange.close = async () => {
     if (pendingUnwatch) await Promise.race([pendingUnwatch, new Promise((resolve) => setTimeout(resolve, 1000))])
     return closeExchange()
@@ -214,6 +229,26 @@ export function normaliseCcxtFundingRate(raw: unknown, instrument: string): Fund
   return observation
 }
 
+function orderBookLevels(raw: unknown): OrderBookLevel[] | null {
+  if (!Array.isArray(raw)) return null
+  const levels: OrderBookLevel[] = []
+  for (const item of raw) {
+    if (!Array.isArray(item) || item.length < 2) return null
+    const price = positiveNumber(item[0]), quantity = positiveNumber(item[1])
+    if (price === null || quantity === null) return null
+    levels.push({ price, quantity })
+  }
+  return levels
+}
+/** Maps one CCXT unified full order book snapshot to the Order Book contract, dropping malformed books. */
+export function normaliseCcxtOrderBook(raw: unknown, instrument: string): OrderBook | null {
+  if (instrument !== INSTRUMENT || typeof raw !== 'object' || raw === null) return null
+  const candidate = raw as Record<string, unknown>, timestamp = candidate.timestamp
+  if (candidate.symbol !== CCXT_SYMBOL || !isTimestamp(timestamp)) return null
+  const bids = orderBookLevels(candidate.bids), asks = orderBookLevels(candidate.asks)
+  return bids === null || asks === null ? null : { timestamp, venue: VENUE, symbol: instrument, bids, asks }
+}
+
 export function createBinanceUsdmConnector(options: BinanceUsdmConnectorOptions = {}): BinanceUsdmConnector {
   const createExchange = options.createExchange ?? defaultCreateExchange
   const reconnectDelayMs = options.reconnectDelayMs ?? defaultReconnectDelayMs
@@ -230,6 +265,7 @@ export function createBinanceUsdmConnector(options: BinanceUsdmConnectorOptions 
   return {
     identity: BINANCE_USDM_IDENTITY,
     availableData: BINANCE_USDM_AVAILABLE_DATA,
+    orderBookAvailableData: BINANCE_USDM_ORDER_BOOK_DATA,
     extendedAvailableData: BINANCE_USDM_EXTENDED_AVAILABLE_DATA,
     subscribeTrades(instrument: string, listener: TradesListener): TradesSubscription {
       if (instrument !== INSTRUMENT) throw new Error(`Unsupported instrument "${instrument}" for ${BINANCE_USDM_IDENTITY.id}.`)
@@ -408,6 +444,51 @@ export function createBinanceUsdmConnector(options: BinanceUsdmConnectorOptions 
           if (client) stopClient(client)
         },
       }
+    },
+    subscribeOrderBook(instrument: string, listener: OrderBookListener): OrderBookSubscription {
+      // CCXT First: binanceusdm declares watchOrderBook/unWatchOrderBook (REST snapshot + diff-depth
+      // live book), so no native fallback is required.
+      if (instrument !== INSTRUMENT) throw new Error(`Unsupported instrument "${instrument}" for ${BINANCE_USDM_IDENTITY.id}.`)
+      let active = true, activeClient: BinanceUsdmExchange | undefined, wakeRetry: (() => void) | undefined
+      const closedClients = new WeakSet<BinanceUsdmExchange>()
+      const notifyError = (error: unknown): void => { try { listener.onError?.(error) } catch { /* listener exceptions must not break the loop */ } }
+      const closeClient = async (client: BinanceUsdmExchange): Promise<void> => { if (closedClients.has(client)) return; closedClients.add(client); try { await client.close?.() } catch { /* teardown is best effort */ } }
+      const stopClient = (client: BinanceUsdmExchange): void => {
+        try { const pending = client.unWatchOrderBook?.(CCXT_SYMBOL); if (pending) void Promise.resolve(pending).catch(() => {}) } catch { /* close() is the hard stop */ }
+        void closeClient(client)
+      }
+      const waitRetry = (ms: number): Promise<void> => new Promise((resolve) => {
+        if (!active || ms <= 0) return resolve()
+        const timer = setTimeout(() => { wakeRetry = undefined; resolve() }, ms); wakeRetry = () => { clearTimeout(timer); wakeRetry = undefined; resolve() }
+      })
+      const run = async (): Promise<void> => {
+        let attempt = 0
+        while (active) {
+          let client: BinanceUsdmExchange | undefined
+          try {
+            client = await createExchange()
+            if (!active) break
+            activeClient = client
+            const watch = client.watchOrderBook?.bind(client)
+            if (!watch) throw new Error(`CCXT watchOrderBook is unavailable for ${BINANCE_USDM_IDENTITY.id}.`)
+            while (active) {
+              const raw = await watch(CCXT_SYMBOL)
+              if (!active) break
+              attempt = 0
+              const orderBook = normaliseCcxtOrderBook(raw, instrument)
+              if (orderBook !== null) { try { listener.onOrderBook(orderBook) } catch (error) { notifyError(error) } }
+            }
+          } catch (error) { if (active) notifyError(error) } finally { if (client) { if (activeClient === client) activeClient = undefined; await closeClient(client) } }
+          if (!active) break
+          await waitRetry(reconnectDelayMs(attempt))
+          attempt += 1
+        }
+      }
+      void run().catch((error) => { if (active) notifyError(error) })
+      return { unsubscribe: () => {
+        if (!active) return
+        active = false; wakeRetry?.(); const client = activeClient; activeClient = undefined; if (client) stopClient(client)
+      } }
     },
     subscribeOpenInterest(instrument: string, listener: OpenInterestListener): OpenInterestSubscription {
       if (instrument !== INSTRUMENT) throw new Error(`Unsupported instrument "${instrument}" for ${BINANCE_USDM_IDENTITY.id}.`)

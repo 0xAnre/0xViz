@@ -1,5 +1,6 @@
 import type { Candle, Timeframe } from './candles.ts'
 import type { DataCapability, ModuleIdentity } from './module.ts'
+import type { OrderBook, OrderBookCapability } from './orderBook.ts'
 import type { Trade } from './trades.ts'
 
 /** Normalised Trades delivery callbacks for one active subscription. */
@@ -33,6 +34,19 @@ export interface CandlesSubscription {
   unsubscribe(): void
 }
 
+/** Normalised Order Book delivery callbacks for one active subscription. */
+export interface OrderBookListener {
+  /** Called once per normalised full order book snapshot in arrival order. */
+  onOrderBook(orderBook: OrderBook): void
+  /** Optional transport error notification; reconnection is Connector-owned. */
+  onError?(error: unknown): void
+}
+/** Handle for one active Order Book subscription. */
+export interface OrderBookSubscription {
+  /** Stops delivery and releases this subscription. Must be idempotent. */
+  unsubscribe(): void
+}
+
 /**
  * Connector contract: owns one source's transport, reconnects and normalisation.
  * Connectors never depend on Tools, Canvas or the engine.
@@ -42,6 +56,8 @@ export interface Connector {
   readonly identity: ModuleIdentity
   /** Declared data types and instruments this Connector can supply. */
   readonly availableData: readonly DataCapability[]
+  /** Declared extended Order Book capabilities and instruments this Connector can supply. */
+  readonly orderBookAvailableData?: readonly OrderBookCapability[]
   /**
    * Subscribes to normalised Trades for one declared instrument.
    * Never called for an instrument outside `availableData`.
@@ -58,4 +74,6 @@ export interface Connector {
    * Subscribes to normalised live candle updates for one declared instrument and timeframe.
    */
   subscribeCandles?(instrument: string, timeframe: Timeframe, listener: CandlesListener): CandlesSubscription
+  /** Required when this Connector declares an 'orderBook' capability; subscribes to normalised full order book snapshots. */
+  subscribeOrderBook?(instrument: string, listener: OrderBookListener): OrderBookSubscription
 }
