@@ -1,0 +1,57 @@
+/** Deterministic chart analysis host checks: menu state, panes, series mapping, drawing hooks, theme tokens and boundaries. */
+import { readFileSync } from 'node:fs'
+import type { DrawingTool, Indicator, LayerAttachment, ModuleMetadata } from '../../contracts/index.ts'
+import { chartColors, cssColorToRgb } from '../candlestick/chartModel.ts'
+import { analysisMenuOptions, appendDrawingAnchor, chartMenuAvailability, editDrawingHandle, hitTestDrawings, indicatorDefaultSettings, movePaneLayer, orderedPaneSlots, paneIndexFor, seriesForDescriptor, toAnalysisChartData, type ChartLayerSeries } from './chartHost.ts'
+import { CHART_ANALYSIS_MODULES } from './analysisModules.ts'
+let checks = 0
+function check(condition: unknown, message: string): asserts condition { if (!condition) throw new Error(`FAIL: ${message}`); checks += 1 }
+const eq = (a: unknown, b: unknown, m: string) => check(a === b, `${m} (expected ${String(b)}, got ${String(a)})`)
+const same = (a: unknown, b: unknown, m: string) => eq(JSON.stringify(a), JSON.stringify(b), m)
+same(chartMenuAvailability({ connector: false, instrument: false, timeframe: false }), { exchange: true, symbol: false, timeframe: false, indicators: false, tools: false }, 'blank chart enables Exchange only')
+same(chartMenuAvailability({ connector: true, instrument: false, timeframe: false }), { exchange: true, symbol: true, timeframe: false, indicators: false, tools: false }, 'Exchange enables Symbol'); same(chartMenuAvailability({ connector: true, instrument: true, timeframe: false }), { exchange: true, symbol: true, timeframe: true, indicators: false, tools: false }, 'Symbol enables Timeframe')
+same(chartMenuAvailability({ connector: true, instrument: true, timeframe: true }), { exchange: true, symbol: true, timeframe: true, indicators: true, tools: true }, 'Timeframe enables Indicators and Tools')
+const identity = (id: string, displayName: string) => ({ id, displayName, version: '0.1.0', author: '0xViz' })
+const ema = { identity: identity('ema', 'EMA'), inputs: [], parameters: [{ key: 'period', label: 'Period', type: 'number', defaultValue: 13 }, { key: 'mode', label: 'Mode', type: 'select', defaultValue: 'fast', options: ['fast', 'slow'] }], outputs: [{ key: 'value', label: 'EMA', kind: 'line' }], placement: 'overlay', createCalculation() { throw new Error('unused') } } satisfies Indicator
+const drawingTool = {
+  identity: identity('line', 'Line'), anchorCount: 2, defaultSettings: { color: 'var(--chart-1)', width: 2 },
+  create: (id, points, settings) => ({ id, toolId: 'line', points, settings: settings ?? { color: 'var(--chart-1)', width: 2 }, visible: true, locked: false }),
+  handles: (drawing) => drawing.points.map((point, index) => ({ id: `point-${index}`, point })),
+  hitTest: (drawing, point, tolerance) => drawing.points.some((anchor) => Math.abs(anchor.price - point.price) <= tolerance),
+  edit: (drawing, handleId, point) => ({ ...drawing, points: drawing.points.map((anchor, index) => (index === Number(handleId.slice(6)) ? point : anchor)) }),
+} satisfies DrawingTool
+const metadata: readonly ModuleMetadata[] = [{ type: 'indicator', capabilities: [], ...identity('ema', 'EMA') }, { type: 'drawing-tool', capabilities: [], ...identity('line', 'Line') }, { type: 'indicator', capabilities: [], ...identity('rsi', 'RSI') }]; const partial = { indicators: [ema], drawingTools: [drawingTool] }
+const blocked = analysisMenuOptions('indicator', metadata, partial, false); same(blocked.map((option) => option.disabled), [true, true], 'no data selection disables every indicator item')
+same(analysisMenuOptions('indicator', metadata, partial, true), [{ id: 'ema', label: 'EMA', disabled: false, reason: undefined }, { id: 'rsi', label: 'RSI', disabled: true, reason: 'Implementation is not installed.' }], 'registered implementations enable only installed items')
+same(analysisMenuOptions('drawing-tool', metadata, partial, true), [{ id: 'line', label: 'Line', disabled: false, reason: undefined }], 'registered drawing tools enable their menu items'); same(analysisMenuOptions('indicator', metadata, CHART_ANALYSIS_MODULES, true).map((option) => option.disabled), [true, true], 'empty static registry leaves indicator items disabled')
+same(indicatorDefaultSettings(ema), { period: 13, mode: 'fast' }, 'indicator settings seed parameter defaults')
+const layer = (id: string, placement: LayerAttachment['placement'], extra: Partial<LayerAttachment> = {}): ChartLayerSeries => ({
+  attachment: { id, moduleId: id, placement, settings: {}, visible: true, ...extra }, descriptors: [{ key: 'value', label: id.toUpperCase(), kind: placement === 'pane' ? 'histogram' : 'line' }],
+  series: [{ key: 'value', points: [{ time: 1_700_000_060_000, value: 10 }, { time: 1_700_000_000_000, value: 5 }] }],
+})
+const overlay = layer('ema', 'overlay'), paneA = layer('rsi', 'pane', { paneOrder: 1 }), paneB = layer('liq', 'pane', { paneOrder: 2 }), baseLayers = [overlay, paneA, paneB]
+same(orderedPaneSlots(baseLayers), [{ price: true }, { price: false, id: 'rsi' }, { price: false, id: 'liq' }], 'separate panes order below the price pane by paneOrder')
+eq(paneIndexFor(baseLayers, 'rsi'), 1, 'pane index follows the price pane'); eq(paneIndexFor(baseLayers, 'ema'), -1, 'overlay shares the price pane and has no separate pane slot')
+const reordered = movePaneLayer(baseLayers, 'liq', 'up'), abovePrice = movePaneLayer(reordered, 'liq', 'up')
+same(orderedPaneSlots(reordered).map((slot) => (slot.price ? 'price' : slot.id)), ['price', 'liq', 'rsi'], 'moving a pane up swaps its order')
+same(orderedPaneSlots(abovePrice).map((slot) => (slot.price ? 'price' : slot.id)), ['liq', 'price', 'rsi'], 'moving a pane up can place it above the price pane')
+eq(abovePrice.find((item) => item.attachment.id === 'liq')?.attachment.paneOrder, -1, 'pane order decreases above the price pane')
+same(toAnalysisChartData([{ time: 1_700_000_000_999, value: 42 }]), [{ time: 1_700_000_000, value: 42 }], 'analysis points map UTC milliseconds to chart seconds')
+same(seriesForDescriptor(paneA, 'value').map((point) => point.value), [10, 5], 'layer series resolve by descriptor key')
+const firstAnchor = appendDrawingAnchor(drawingTool, [], { time: 1_700_000_000_000, price: 42_000 }); check(!firstAnchor.complete && firstAnchor.anchors.length === 1, 'drawing host collects the first anchor')
+const secondAnchor = appendDrawingAnchor(drawingTool, firstAnchor.anchors, { time: 1_700_000_300_000, price: 42_500 }); check(secondAnchor.complete && secondAnchor.anchors.length === 2, 'drawing host completes after the declared anchor count')
+const drawing = drawingTool.create('line-1', secondAnchor.anchors); same(hitTestDrawings([drawing], [drawingTool], { time: 1_700_000_000_000, price: 42_001 }, 2), { drawingId: 'line-1' }, 'drawing hit test selects within tolerance')
+eq(hitTestDrawings([drawing], [drawingTool], { time: 1_700_000_000_000, price: 42_100 }, 2), undefined, 'drawing hit test ignores points outside tolerance')
+eq(editDrawingHandle([drawing], [drawingTool], 'line-1', 'point-1', { time: 1_700_000_300_000, price: 42_600 })[0].points[1].price, 42_600, 'handle edit updates drawing geometry through the contract')
+const themed = chartColors({
+  background: '#fdf6e3', foreground: 'oklch(0.27 0.022 55)', mutedForeground: 'oklch(0.47 0.028 60)', up: 'oklch(0.5 0.11 152)', down: 'oklch(0.48 0.185 27.5)',
+  series: ['oklch(0.34 0.04 60)', '#123456', 'oklch(0.55 0.09 50)', 'oklch(0.62 0.11 65)', 'oklch(0.58 0.1 40)'],
+})
+check(themed.series.length === 5 && themed.series[0].startsWith('rgb(') && themed.series[1] === 'rgb(18, 52, 86)', 'semantic --chart-* tokens resolve into the analysis palette')
+check(new Set(themed.series).size >= 4 && themed.paneSeparator.endsWith(', 0.35)') && themed.paneSeparatorHover.endsWith(', 0.2)'), 'palette stays distinct and pane separators derive from theme tokens'); check(cssColorToRgb('oklch(70.8% 0 0)') === cssColorToRgb('oklch(0.708 0 0)') && cssColorToRgb('oklch(87% .005 56.366)') === cssColorToRgb('oklch(0.87 0.005 56.366)'), 'production percentage-normalized oklch tokens resolve like decimal tokens')
+const hostSource = readFileSync(new URL('./analysisHost.ts', import.meta.url), 'utf8')
+check(!hostSource.replace(/import type[\s\S]*?from 'lightweight-charts'\n/, '').includes("from 'lightweight-charts'"), 'analysis host has no static runtime chart-library import')
+check(hostSource.includes('pane.moveTo(') && hostSource.includes('.setHeight(') && hostSource.includes('pane.addSeries(') && !/\b(?:ema|rsi|vwap|liquidation)\b/i.test(hostSource), 'analysis host uses generic native pane APIs with no per-feature conditions')
+check(hostSource.includes('import.meta.env.DEV') && hostSource.includes('__vizChartTestHarness') && hostSource.includes('drawing: chartDrawingHost'), 'preview harness and drawing hooks are DEV-only/generic')
+same(CHART_ANALYSIS_MODULES, { indicators: [], drawingTools: [] }, 'static analysis registration table starts empty and contract-driven')
+console.log(`PASS: chart analysis host checks (${checks} assertions)`)

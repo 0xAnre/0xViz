@@ -1,0 +1,146 @@
+import { useCallback, useSyncExternalStore } from 'react'
+import type { IChartApi, IPaneApi, ISeriesApi, MouseEventParams, SeriesType, Time, UTCTimestamp } from 'lightweight-charts'
+import type { AnalysisSeriesDescriptor, Drawing, DrawingPoint, DrawingSelection, DrawingTool } from '../../contracts/index.ts'
+import { appendDrawingAnchor, movePaneLayer, orderedPaneSlots, seriesForDescriptor, toAnalysisChartData, type ChartLayerSeries } from './chartHost.ts'
+type LightweightChartsModule = typeof import('lightweight-charts')
+export interface ChartAnalysisState { readonly layers: readonly ChartLayerSeries[]; readonly activeDrawingToolId: string; readonly drawings: readonly Drawing[]; readonly selection?: DrawingSelection }
+const EMPTY_STATE: ChartAnalysisState = Object.freeze({ layers: [], activeDrawingToolId: '', drawings: [] })
+const states = new Map<string, ChartAnalysisState>()
+const listeners = new Map<string, Set<() => void>>()
+export function chartAnalysisState(instanceId: string): ChartAnalysisState { return states.get(instanceId) ?? EMPTY_STATE }
+export function useChartAnalysis(instanceId: string): ChartAnalysisState {
+  const subscribe = useCallback((listener: () => void) => {
+    const set = listeners.get(instanceId) ?? new Set<() => void>(); set.add(listener); listeners.set(instanceId, set)
+    return () => { set.delete(listener); if (set.size === 0) listeners.delete(instanceId) }
+  }, [instanceId])
+  return useSyncExternalStore(subscribe, () => chartAnalysisState(instanceId), () => EMPTY_STATE)
+}
+function updateAnalysis(instanceId: string, change: (state: ChartAnalysisState) => ChartAnalysisState) {
+  const current = chartAnalysisState(instanceId), next = change(current)
+  if (next !== current) { states.set(instanceId, next); for (const listener of listeners.get(instanceId) ?? []) listener() }
+}
+export function attachAnalysisLayer(instanceId: string, layer: ChartLayerSeries): void {
+  updateAnalysis(instanceId, (state) => ({ ...state, layers: state.layers.some((item) => item.attachment.id === layer.attachment.id)
+    ? state.layers.map((item) => (item.attachment.id === layer.attachment.id ? layer : item)) : [...state.layers, layer] }))
+}
+export function removeAnalysisLayer(instanceId: string, layerId: string): void {
+  updateAnalysis(instanceId, (state) => ({ ...state, layers: state.layers.filter((item) => item.attachment.id !== layerId) }))
+}
+export function setAnalysisLayerVisible(instanceId: string, layerId: string, visible: boolean): void {
+  updateAnalysis(instanceId, (state) => ({ ...state, layers: state.layers.map((item) => item.attachment.id === layerId ? { ...item, attachment: { ...item.attachment, visible } } : item) }))
+}
+export function reorderAnalysisLayer(instanceId: string, layerId: string, direction: 'up' | 'down'): void {
+  updateAnalysis(instanceId, (state) => { const layers = movePaneLayer(state.layers, layerId, direction); return layers === state.layers ? state : { ...state, layers } })
+}
+export function setActiveDrawingTool(instanceId: string, toolId: string): void { updateAnalysis(instanceId, (state) => ({ ...state, activeDrawingToolId: toolId })) }
+export function addAnalysisDrawing(instanceId: string, drawing: Drawing): void { updateAnalysis(instanceId, (state) => ({ ...state, drawings: [...state.drawings, drawing] })) }
+export function selectAnalysisDrawing(instanceId: string, selection: DrawingSelection | undefined): void { updateAnalysis(instanceId, (state) => ({ ...state, selection })) }
+export interface AnalysisColors { readonly series: readonly string[]; readonly paneSeparator: string; readonly paneSeparatorHover: string }
+export interface ChartPaneSnapshot { readonly id: string; readonly index: number; readonly height: number }
+export interface ChartDrawingHost {
+  toPoint(x: number, y: number): DrawingPoint | undefined; toPixel(point: DrawingPoint): { x: number; y: number } | undefined
+  onClick(listener: (point: DrawingPoint) => void): () => void
+  setActiveTool(tool: DrawingTool | undefined, onCreated: (drawing: Drawing) => void): void
+}
+export interface ChartAnalysisHost {
+  applyLayers(layers: readonly ChartLayerSeries[]): void; applyColors(colors: AnalysisColors): void; setPaneHeight(layerId: string, height: number): void
+  panes(): readonly ChartPaneSnapshot[]; readonly drawing: ChartDrawingHost; dispose(): void
+}
+const DEFAULT_COLORS: AnalysisColors = { series: ['#d4d4d8', '#a1a1aa', '#71717a', '#52525b', '#3f3f46'], paneSeparator: 'rgba(161, 161, 170, 0.35)', paneSeparatorHover: 'rgba(212, 212, 216, 0.2)' }
+export function createChartAnalysisHost(options: { chart: IChartApi; priceSeries: ISeriesApi<'Candlestick'>; lwc: LightweightChartsModule }): ChartAnalysisHost {
+  const { chart, priceSeries, lwc } = options
+  const layerPanes = new Map<string, IPaneApi<Time>>()
+  const entries = new Map<string, { api: ISeriesApi<SeriesType>; kind: AnalysisSeriesDescriptor['kind']; colorIndex: number }>()
+  let colors = DEFAULT_COLORS, colorSequence = 0
+  const seriesColor = (index: number): string => colors.series[index % colors.series.length] ?? '#d4d4d8'
+  const seriesKey = (layerId: string, key: string): string => `${layerId}:${key}`
+  const seriesOptions = (kind: AnalysisSeriesDescriptor['kind'], color: string) => kind === 'area' ? { lineColor: color, topColor: color, bottomColor: color } : { color }
+  const createApi = (kind: AnalysisSeriesDescriptor['kind'], color: string, pane: IPaneApi<Time> | undefined): ISeriesApi<SeriesType> => {
+    const paneIndex = priceSeries.getPane().paneIndex()
+    if (kind === 'area') { const opts = { ...seriesOptions('area', color), lineWidth: 2 as const }; return (pane ? pane.addSeries(lwc.AreaSeries, opts) : chart.addSeries(lwc.AreaSeries, opts, paneIndex)) as ISeriesApi<SeriesType> }
+    if (kind === 'histogram') return (pane ? pane.addSeries(lwc.HistogramSeries, { color }) : chart.addSeries(lwc.HistogramSeries, { color }, paneIndex)) as ISeriesApi<SeriesType>
+    const opts = { color, lineWidth: 2 as const }
+    return (pane ? pane.addSeries(lwc.LineSeries, opts) : chart.addSeries(lwc.LineSeries, opts, paneIndex)) as ISeriesApi<SeriesType>
+  }
+  const applyLayers = (layers: readonly ChartLayerSeries[]) => {
+    const visible = layers.filter((layer) => layer.attachment.visible)
+    const wantedKeys = new Set(visible.flatMap((layer) => layer.descriptors.map((descriptor) => seriesKey(layer.attachment.id, descriptor.key))))
+    for (const [key, entry] of entries) if (!wantedKeys.has(key)) { chart.removeSeries(entry.api); entries.delete(key) }
+    const wantedPanes = new Set(visible.filter((layer) => layer.attachment.placement === 'pane').map((layer) => layer.attachment.id))
+    for (const [layerId, pane] of layerPanes) if (!wantedPanes.has(layerId)) { const index = pane.paneIndex(); layerPanes.delete(layerId); chart.removePane(index) }
+    for (const layer of visible) for (const descriptor of layer.descriptors) {
+      const key = seriesKey(layer.attachment.id, descriptor.key)
+      let entry = entries.get(key)
+      if (!entry) {
+        let pane: IPaneApi<Time> | undefined
+        if (layer.attachment.placement === 'pane') { pane = layerPanes.get(layer.attachment.id) ?? chart.addPane(true); layerPanes.set(layer.attachment.id, pane) }
+        const colorIndex = colorSequence++
+        entry = { api: createApi(descriptor.kind, seriesColor(colorIndex), pane), kind: descriptor.kind, colorIndex }; entries.set(key, entry)
+      }
+      entry.api.setData(toAnalysisChartData(seriesForDescriptor(layer, descriptor.key)) as never)
+    }
+    const pricePane = priceSeries.getPane()
+    orderedPaneSlots(layers).map((slot) => slot.price ? pricePane : layerPanes.get(slot.id)).filter((pane): pane is IPaneApi<Time> => Boolean(pane))
+      .forEach((pane, target) => { if (pane.paneIndex() !== target) pane.moveTo(target) })
+  }
+  const applyColors = (nextColors: AnalysisColors) => { colors = nextColors; for (const entry of entries.values()) entry.api.applyOptions(seriesOptions(entry.kind, seriesColor(entry.colorIndex)) as never) }
+  const clickListeners = new Set<(point: DrawingPoint) => void>()
+  let activeTool: DrawingTool | undefined, onCreated: ((drawing: Drawing) => void) | undefined
+  let anchors: readonly DrawingPoint[] = [], drawingSequence = 0
+  const toPoint = (x: number, y: number): DrawingPoint | undefined => {
+    const time = chart.timeScale().coordinateToTime(x), price = priceSeries.coordinateToPrice(y)
+    return typeof time === 'number' && price !== null ? { time: Math.round(time * 1000), price } : undefined
+  }
+  const toPixel = (point: DrawingPoint): { x: number; y: number } | undefined => {
+    const x = chart.timeScale().timeToCoordinate((point.time / 1000) as UTCTimestamp), y = priceSeries.priceToCoordinate(point.price)
+    return x === null || y === null ? undefined : { x, y }
+  }
+  const handleClick = (param: MouseEventParams<Time>) => {
+    const point = param.point && toPoint(param.point.x, param.point.y)
+    if (!point) return
+    for (const listener of clickListeners) listener(point)
+    if (!activeTool) return
+    const step = appendDrawingAnchor(activeTool, anchors, point)
+    anchors = step.anchors
+    if (!step.complete) return
+    const drawing = activeTool.create(`${activeTool.identity.id}-${++drawingSequence}`, anchors, activeTool.defaultSettings)
+    anchors = []; onCreated?.(drawing)
+  }
+  chart.subscribeClick(handleClick)
+  const drawing: ChartDrawingHost = {
+    toPoint, toPixel,
+    onClick(listener) { clickListeners.add(listener); return () => { clickListeners.delete(listener) } },
+    setActiveTool(tool, created) { activeTool = tool; onCreated = created; anchors = [] },
+  }
+  return {
+    applyLayers, applyColors,
+    setPaneHeight: (layerId, height) => layerPanes.get(layerId)?.setHeight(height),
+    panes: () => { const byPane = new Map<IPaneApi<Time>, string>(); for (const [id, pane] of layerPanes) byPane.set(pane, id); return chart.panes().map((pane) => ({ id: byPane.get(pane) ?? 'price', index: pane.paneIndex(), height: pane.getHeight() })) },
+    drawing,
+    dispose() { chart.unsubscribeClick(handleClick); clickListeners.clear(); entries.clear(); layerPanes.clear() },
+  }
+}
+const paneReaders = new Map<string, () => readonly ChartPaneSnapshot[]>()
+export function registerPaneReader(instanceId: string, reader: () => readonly ChartPaneSnapshot[]): () => void {
+  paneReaders.set(instanceId, reader); return () => { if (paneReaders.get(instanceId) === reader) paneReaders.delete(instanceId) }
+}
+const drawingHosts = new Map<string, ChartDrawingHost>()
+export function registerDrawingHost(instanceId: string, host: ChartDrawingHost): () => void {
+  drawingHosts.set(instanceId, host); return () => { if (drawingHosts.get(instanceId) === host) drawingHosts.delete(instanceId) }
+}
+export function chartDrawingHost(instanceId: string): ChartDrawingHost | undefined { return drawingHosts.get(instanceId) }
+export interface ChartTestHarness {
+  attachLayer: (instanceId: string, layer: ChartLayerSeries) => void; removeLayer: (instanceId: string, layerId: string) => void
+  setVisible: (instanceId: string, layerId: string, visible: boolean) => void; reorderPane: (instanceId: string, layerId: string, direction: 'up' | 'down') => void
+  setActiveTool: (instanceId: string, toolId: string) => void; state: (instanceId: string) => ChartAnalysisState; panes: (instanceId: string) => readonly ChartPaneSnapshot[]
+  drawing: (instanceId: string) => ChartDrawingHost | undefined
+}
+declare global { interface Window { __vizChartTestHarness?: ChartTestHarness } }
+/** DEV-only preview hook; never installed in a production build and renders no product UI. */
+export function installChartTestHarness(): void {
+  if (!import.meta.env.DEV || typeof window === 'undefined' || window.__vizChartTestHarness) return
+  window.__vizChartTestHarness = {
+    attachLayer: attachAnalysisLayer, removeLayer: removeAnalysisLayer, setVisible: setAnalysisLayerVisible, reorderPane: reorderAnalysisLayer,
+    setActiveTool: setActiveDrawingTool, state: chartAnalysisState, panes: (instanceId) => paneReaders.get(instanceId)?.() ?? [], drawing: chartDrawingHost,
+  }
+}
