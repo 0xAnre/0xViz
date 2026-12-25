@@ -1,7 +1,7 @@
 /** Deterministic Liquidations Table checks: bounded rows, formatting, selection, states, throttle, malformed drops, sharing and policy. */
 // @ts-expect-error Node builtin resolves at runtime; the repo has no @types/node (same as existing tool tests).
 import { readFileSync } from 'node:fs'
-import type { Connector, ConnectorMetadata, DataCapability, Liquidation, LiquidationsListener, LiquidationsSubscription, TradesSubscription } from '../../contracts/index.ts'
+import type { Connector, ConnectorMetadata, Liquidation, LiquidationsListener, LiquidationsSubscription, TradesSubscription } from '../../contracts/index.ts'
 import { createModuleRegistry } from '../../app/registry.ts'
 import { createLiquidationsEngine } from '../../engine/index.ts'
 import {
@@ -30,10 +30,10 @@ same([liquidationsTableSelectionRequest({ ...complete, dataType: '' }), liquidat
 check(liquidationsTableRequestKey(liquidationsTableSelectionRequest(complete)) !== '', 'complete request has a stable non-empty key')
 
 const baseConnector: ConnectorMetadata = { id: 'binance-usdm', displayName: 'Binance USD-M', type: 'connector', version: '0.1.0', author: 'test', capabilities: [{ dataType: 'trades', instruments: ['BTCUSDT'] }, { dataType: 'candles', instruments: ['BTCUSDT'] }] }
-const liquidConnector: ConnectorMetadata = { ...baseConnector, capabilities: [...baseConnector.capabilities, LIQUIDATIONS_TABLE_CAPABILITY as unknown as DataCapability] }
+const liquidConnector: ConnectorMetadata = { ...baseConnector, extendedCapabilities: [LIQUIDATIONS_TABLE_CAPABILITY] } as ConnectorMetadata
 const ethConnector: ConnectorMetadata = { id: 'eth-candles', displayName: 'ETH Candles', type: 'connector', version: '1.0.0', author: 'test', capabilities: [{ dataType: 'candles', instruments: ['ETHUSDT'] }] }
 const registry = createModuleRegistry([LIQUIDATIONS_TABLE_METADATA, liquidConnector, ethConnector]), connectorOptions = liquidationsTableConnectorOptions(registry)
-same(connectorOptions.map((option) => [option.value, option.label, option.disabled]), [['binance-usdm', 'Binance USD-M', false], ['eth-candles', 'ETH Candles', true]], 'registry lists compatible Binance USD-M and disables incompatible Connectors')
+same(connectorOptions.map((option) => [option.value, option.label, option.disabled]), [['binance-usdm', 'Binance USD-M', false], ['eth-candles', 'ETH Candles', true]], 'registry lists Binance USD-M via extendedCapabilities metadata and disables incompatible Connectors')
 check(connectorOptions[1].reason?.includes('liquidations-table') ?? false, 'incompatible Connector carries the registry reason')
 same(liquidationsTableInstrumentOptions(registry, 'binance-usdm'), [{ value: 'BTCUSDT', label: 'BTCUSDT USD-M perpetual', disabled: false }], 'Binance USD-M lists BTCUSDT USD-M perpetual')
 const dataTypes = liquidationsTableDataTypeOptions(registry, 'binance-usdm', 'BTCUSDT')
@@ -47,8 +47,8 @@ check(missingTypes.find((option) => option.value === 'liquidations')?.disabled =
 same([liquidationsTableConnectorOptions(missingRegistry).find((option) => option.value === 'eth-candles')?.disabled, liquidationsTableInstrumentOptions(registry, 'missing'), liquidationsTableDataTypeOptions(registry, 'missing', 'BTCUSDT')], [true, [], []], 'unsupported Connector reasons stay disabled and unknown Connectors have no options')
 
 same(sanitiseLiquidation(liq(1)), liq(1), 'a valid Liquidation event is accepted unchanged')
-const malformed: unknown[] = [null, undefined, 'bad', { ...liq(1), side: 'sideways' }, { ...liq(2), price: Number.NaN }, { ...liq(3), quantity: 0 }, { ...liq(4), notional: -1 }, { ...liq(5), timestamp: -1 }, { ...liq(6), symbol: '' }]
-same(malformed.map((event) => sanitiseLiquidation(event)), malformed.map(() => null), 'malformed events are dropped without throwing')
+const malformed: unknown[] = [null, undefined, 'bad', { ...liq(1), side: 'sideways' }, { ...liq(2), price: Number.NaN }, { ...liq(3), quantity: 0 }, { ...liq(4), notional: -1 }, { ...liq(5), timestamp: -1 }, { ...liq(6), symbol: '' }, { ...liq(7), timestamp: T0 + 0.5 }, { ...liq(8), timestamp: 8_640_000_000_000_001 }]
+same(malformed.map((event) => sanitiseLiquidation(event)), malformed.map(() => null), 'malformed events including fractional/out-of-range timestamps are dropped without throwing')
 const buffer = createLiquidationsTableBuffer(); same([buffer.capacity, LIQUIDATIONS_TABLE_ROW_CAP], [100, 100], 'default buffer cap is the 100-row bound')
 for (let index = 0; index < 150; index += 1) buffer.push(liq(index))
 const bounded = buffer.rows(); same([buffer.size(), bounded.length, bounded[0].timestamp, bounded[99].timestamp], [100, 100, T0 + 149, T0 + 50], 'buffer keeps the latest 100 rows newest first'); check(!bounded.some((row) => row.timestamp === T0 + 49), 'older rows are dropped from memory'); buffer.clear(); same([buffer.size(), buffer.rows()], [0, []], 'clear empties the bounded buffer')
@@ -104,5 +104,5 @@ check(toolSource.includes('export function liquidationsTableRegistration()') && 
 check(!toolSource.includes('Math.random') && !toolSource.includes('demo'), 'Liquidations Table Tool ships no synthetic product data')
 check(tableSource.includes('data-liquidations-table=""') && tableSource.includes('data-liquidations-row=""') && ['Time', 'Side', 'Price', 'Quantity', 'Notional'].every((heading) => tableSource.includes(`>${heading}</th>`)), 'presentational table renders bounded rows with Time, Side, Price, Quantity and Notional columns')
 check(['tabular-nums', 'text-right', 'text-left', 'text-muted-foreground', 'bg-card', 'text-card-foreground', 'border-border', 'style={{ color: row.tone }}'].every((token) => tableSource.includes(token)) && !/#[0-9a-fA-F]{3,8}\b/.test(tableSource), 'Liquidations Table uses semantic theme tokens and tabular alignment without raw hex colours')
-check(previewSource.includes('data-preview-harness') && previewSource.includes('data-preview-theme') && previewSource.includes('data-liquidations-table'), 'local-only preview harness is present')
+check(previewSource.includes('data-preview-harness') && previewSource.includes('data-preview-theme') && previewSource.includes('data-liquidations-table') && previewSource.includes('extendedCapabilities'), 'local-only preview harness is present and uses extendedCapabilities metadata shape')
 console.log(`PASS: liquidations table checks (${checks} assertions)`)

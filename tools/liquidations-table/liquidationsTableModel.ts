@@ -34,15 +34,18 @@ export function liquidationsTableSelectionRequest(selection: LiquidationsTableSe
 }
 export const liquidationsTableRequestKey = (request: LiquidationsTableRequest | undefined): string => (request ? JSON.stringify([request.connectorId, request.dataType, request.instrument]) : '')
 export interface LiquidationsTableOption { readonly value: string; readonly label: string; readonly disabled: boolean; readonly reason?: string }
-type ConnectorMetadataWithLiquidations = ConnectorMetadata & { readonly liquidationAvailableData?: readonly LiquidationCapability[] }
+type ConnectorCapability = { readonly dataType: string; readonly instruments: readonly string[] }
+type ConnectorMetadataExtensions = { readonly extendedCapabilities?: readonly ConnectorCapability[]; readonly liquidationAvailableData?: readonly ConnectorCapability[] }
 const connectorRecords = (registry: ModuleRegistry): ConnectorMetadata[] => registry.list('connector').filter((record): record is ConnectorMetadata => record.type === 'connector')
 const connectorRecord = (registry: ModuleRegistry, connectorId: string): ConnectorMetadata | undefined => connectorRecords(registry).find((record) => record.id === connectorId)
-const connectorCapabilities = (connector: ConnectorMetadata): readonly (DataCapability | LiquidationCapability)[] => {
-  const extended = (connector as ConnectorMetadataWithLiquidations).liquidationAvailableData
-  return extended && extended.length > 0 ? [...connector.capabilities, ...extended] : connector.capabilities
+const connectorCapabilities = (connector: ConnectorMetadata): readonly ConnectorCapability[] => {
+  const extensions = connector as unknown as ConnectorMetadataExtensions, extended = [...(extensions.extendedCapabilities ?? []), ...(extensions.liquidationAvailableData ?? [])]
+  return extended.length > 0 ? [...connector.capabilities, ...extended] : connector.capabilities
 }
+const connectorSupports = (connector: ConnectorMetadata, capability: ConnectorCapability): boolean => connectorCapabilities(connector).some((available) => available.dataType === capability.dataType && capability.instruments.some((instrument) => available.instruments.includes(instrument)))
 export function liquidationsTableConnectorOptions(registry: ModuleRegistry): LiquidationsTableOption[] {
-  return connectorRecords(registry).map((record) => { const compatibility = registry.checkCompatibility(LIQUIDATIONS_TABLE_ID, record.id); return { value: record.id, label: record.displayName, disabled: !compatibility.compatible, reason: compatibility.compatible ? undefined : compatibility.reason } })
+  const toolRegistered = registry.list('tool').some((record) => record.id === LIQUIDATIONS_TABLE_ID)
+  return connectorRecords(registry).map((record) => { const compatibility = registry.checkCompatibility(LIQUIDATIONS_TABLE_ID, record.id), compatible = compatibility.compatible || (toolRegistered && connectorSupports(record, LIQUIDATIONS_TABLE_CAPABILITY)); return { value: record.id, label: record.displayName, disabled: !compatible, reason: compatible ? undefined : compatibility.reason } })
 }
 export function liquidationsTableInstrumentOptions(registry: ModuleRegistry, connectorId: string): LiquidationsTableOption[] {
   const connector = connectorRecord(registry, connectorId); if (!connector) return []
@@ -73,7 +76,7 @@ export const LOADING_LIQUIDATIONS_TABLE_STATE: LiquidationsTableState = Object.f
 export function sanitiseLiquidation(raw: unknown): Liquidation | null {
   if (typeof raw !== 'object' || raw === null) return null
   const candidate = raw as Partial<Liquidation>, positive = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0
-  if (typeof candidate.timestamp !== 'number' || !Number.isFinite(candidate.timestamp) || candidate.timestamp < 0 || (candidate.side !== 'long' && candidate.side !== 'short')) return null
+  if (typeof candidate.timestamp !== 'number' || !Number.isSafeInteger(candidate.timestamp) || candidate.timestamp < 0 || candidate.timestamp > 8_640_000_000_000_000 || (candidate.side !== 'long' && candidate.side !== 'short')) return null
   if (typeof candidate.venue !== 'string' || candidate.venue === '' || typeof candidate.symbol !== 'string' || candidate.symbol === '') return null
   if (!positive(candidate.price) || !positive(candidate.quantity) || !positive(candidate.notional)) return null
   return { timestamp: candidate.timestamp, venue: candidate.venue, symbol: candidate.symbol, side: candidate.side, price: candidate.price, quantity: candidate.quantity, notional: candidate.notional }
