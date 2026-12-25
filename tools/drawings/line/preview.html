@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en" data-theme="neutral" class="dark" style="color-scheme: dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:," />
+    <title>0xViz drawing tools preview harness</title>
+    <script>
+      window.__vizPreviewErrors = [];
+      addEventListener('error', (event) => window.__vizPreviewErrors.push(String(event.message || event.error || 'error')));
+      addEventListener('unhandledrejection', (event) => window.__vizPreviewErrors.push(String(event.reason || 'unhandledrejection')));
+    </script>
+  </head>
+  <body>
+    <!-- Non-shipped local preview only (Vite dev URL /tools/drawings/line/preview.html); never imported by app/. -->
+    <div id="root" class="min-h-screen bg-background p-4 text-foreground">
+      <p class="mb-2 text-xs text-muted-foreground">Drawing tools preview harness · Line / Rectangle / Box · local only</p>
+      <div class="mb-2 flex flex-wrap items-center gap-2 text-xs">
+        <label>Tool <select data-preview-tool><option value="">Select</option><option value="line">Line</option><option value="rectangle">Rectangle / Box</option></select></label>
+        <label>Theme <select data-preview-theme><option value="neutral">neutral</option><option value="stone">stone</option><option value="mauve">mauve</option><option value="taupe">taupe</option><option value="olive">olive</option><option value="black">black</option><option value="cream">cream</option></select></label>
+        <label>Color <select data-preview-color><option value="var(--chart-drawing)">chart-drawing</option><option value="var(--chart-1)">chart-1</option><option value="var(--chart-2)">chart-2</option><option value="var(--chart-3)">chart-3</option><option value="var(--up)">up</option><option value="var(--down)">down</option><option value="var(--foreground)">foreground</option></select></label>
+        <label>Width <select data-preview-width><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label>
+        <label>Opacity <input data-preview-opacity type="range" min="0" max="1" step="0.05" value="1" /></label>
+        <label><input data-preview-visible type="checkbox" /> Visible</label>
+        <label><input data-preview-locked type="checkbox" /> Locked</label>
+        <button data-preview-delete type="button">Delete</button>
+        <button data-preview-persist type="button">Persist</button>
+        <button data-preview-restore type="button">Restore</button>
+      </div>
+      <canvas data-preview-canvas width="720" height="360" style="display:block;background:var(--card);outline:1px solid var(--border);outline-offset:-1px"></canvas>
+      <output data-preview-status class="mt-2 block text-xs text-muted-foreground"></output>
+    </div>
+    <script type="module">
+      import '/app/app.css'
+      import { createDrawingStore, createDrawingToolRegistry, drawingRenderPlan, hitTestChartPointer } from '/tools/drawings/index.ts'
+      import { chartColors } from '/tools/candlestick/chartModel.ts'
+      import { lineEndpoints, lineTool } from '/tools/drawings/line/index.ts'
+      import { rectangleBounds, rectangleTool } from '/tools/drawings/rectangle/index.ts'
+
+      const $ = (selector) => document.querySelector(selector)
+      const canvas = $('[data-preview-canvas]'), ctx = canvas.getContext('2d', { willReadFrequently: true }), W = canvas.width, H = canvas.height
+      const TIME0 = 1_700_000_000_000, TIME_SPAN = 600_000, PRICE_LOW = 40_000, PRICE_HIGH = 46_000, STORAGE_KEY = '0xviz-drawing-preview-records'
+      const toolSelect = $('[data-preview-tool]'), themeSelect = $('[data-preview-theme]'), colorSelect = $('[data-preview-color]'), widthSelect = $('[data-preview-width]'), opacityInput = $('[data-preview-opacity]'), visibleBox = $('[data-preview-visible]'), lockedBox = $('[data-preview-locked]'), deleteButton = $('[data-preview-delete]'), persistButton = $('[data-preview-persist]'), restoreButton = $('[data-preview-restore]'), status = $('[data-preview-status]')
+      const registry = createDrawingToolRegistry([lineTool, rectangleTool]), store = createDrawingStore(registry)
+      const host = {
+        toPoint: (x, y) => ({ time: TIME0 + Math.round((x / W) * TIME_SPAN), price: PRICE_HIGH - (y / H) * (PRICE_HIGH - PRICE_LOW) }),
+        toPixel: (point) => ({ x: ((point.time - TIME0) / TIME_SPAN) * W, y: ((PRICE_HIGH - point.price) / (PRICE_HIGH - PRICE_LOW)) * H }),
+        onClick: () => () => {}, setActiveTool() {},
+      }
+      window.__drawingPreview = { store, host, registry, tools: { line: lineTool, rectangle: rectangleTool } }
+      let pendingAnchors = [], dragging, persistedCount = 0
+
+      function themeColors() {
+        const style = getComputedStyle(document.documentElement), read = (name) => style.getPropertyValue(name).trim()
+        return chartColors({ background: read('--background'), foreground: read('--foreground'), mutedForeground: read('--muted-foreground'), up: read('--up'), down: read('--down'), series: [1, 2, 3, 4, 5].map((index) => read(`--chart-${index}`)) })
+      }
+      function selectedDrawing() { const state = store.state(); return state.drawings.find((drawing) => drawing.id === state.selection?.drawingId) }
+      function syncControls() {
+        const state = store.state(), selected = selectedDrawing(), handleCount = selected && selected.visible && !selected.locked ? registry.forDrawing(selected)?.handles(selected).length ?? 0 : 0
+        toolSelect.value = state.activeToolId
+        visibleBox.checked = Boolean(selected?.visible); lockedBox.checked = Boolean(selected?.locked)
+        visibleBox.disabled = lockedBox.disabled = deleteButton.disabled = !selected
+        widthSelect.disabled = !selected || selected.toolId !== 'line'
+        if (selected) {
+          colorSelect.value = typeof selected.settings.color === 'string' ? selected.settings.color : ''
+          widthSelect.value = String(selected.settings.width ?? 2); opacityInput.value = String(selected.settings.opacity ?? 1)
+        }
+        const selection = state.selection ? `${state.selection.drawingId}${state.selection.handleId ? `:${state.selection.handleId}` : ''}` : 'none'
+        status.textContent = `drawings ${state.drawings.length} · selected ${selection} · handles ${handleCount} · active ${state.activeToolId || 'none'} · persisted ${persistedCount}`
+      }
+      function paint() {
+        ctx.clearRect(0, 0, W, H)
+        const colors = themeColors(), state = store.state(), plan = drawingRenderPlan(state.drawings, state.selection, registry, colors)
+        for (const { drawing, style, handles } of plan) {
+          ctx.save(); ctx.globalAlpha = style.opacity; ctx.strokeStyle = style.color; ctx.fillStyle = style.color; ctx.lineWidth = style.lineWidth
+          if (drawing.toolId === 'line') {
+            const geometry = lineEndpoints(drawing); if (geometry) { const a = host.toPixel(geometry.start), b = host.toPixel(geometry.end); ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke() }
+          } else {
+            const bounds = rectangleBounds(drawing); if (bounds) { const nw = host.toPixel({ time: bounds.fromTime, price: bounds.highPrice }), se = host.toPixel({ time: bounds.toTime, price: bounds.lowPrice }); ctx.fillRect(nw.x, nw.y, se.x - nw.x, se.y - nw.y) }
+          }
+          ctx.globalAlpha = 0.85; ctx.fillStyle = colors.text
+          for (const handle of handles) { const pixel = host.toPixel(handle.point); ctx.beginPath(); ctx.arc(pixel.x, pixel.y, 4, 0, Math.PI * 2); ctx.fill() }
+          ctx.restore()
+        }
+        if (pendingAnchors.length === 1) { const pixel = host.toPixel(pendingAnchors[0]); ctx.fillStyle = themeColors().text; ctx.beginPath(); ctx.arc(pixel.x, pixel.y, 4, 0, Math.PI * 2); ctx.fill() }
+        syncControls()
+      }
+      function eventPoint(event) { const rect = canvas.getBoundingClientRect(); return { x: (event.clientX - rect.left) * (W / rect.width), y: (event.clientY - rect.top) * (H / rect.height) } }
+      function applySettings() {
+        const selected = selectedDrawing(); if (!selected) return
+        const next = { ...selected.settings, color: colorSelect.value, opacity: Number(opacityInput.value) }
+        if (selected.toolId === 'line') next.width = Number(widthSelect.value)
+        store.updateSettings(selected.id, next); paint()
+      }
+      store.subscribe(() => paint())
+      toolSelect.addEventListener('change', () => { pendingAnchors = []; store.setActiveTool(toolSelect.value); paint() })
+      themeSelect.addEventListener('change', () => { document.documentElement.dataset.theme = themeSelect.value; document.documentElement.classList.toggle('dark', themeSelect.value !== 'cream'); document.documentElement.style.colorScheme = themeSelect.value === 'cream' ? 'light' : 'dark'; paint() })
+      colorSelect.addEventListener('change', applySettings); widthSelect.addEventListener('change', applySettings); opacityInput.addEventListener('input', applySettings)
+      visibleBox.addEventListener('change', () => { const selected = selectedDrawing(); if (selected) store.setVisible(selected.id, visibleBox.checked) })
+      lockedBox.addEventListener('change', () => { const selected = selectedDrawing(); if (selected) store.setLocked(selected.id, lockedBox.checked) })
+      deleteButton.addEventListener('click', () => { const selected = selectedDrawing(); if (selected) store.delete(selected.id) })
+      persistButton.addEventListener('click', () => { const records = store.persist(store.state().drawings); localStorage.setItem(STORAGE_KEY, JSON.stringify(records)); persistedCount = records.length; paint() })
+      restoreButton.addEventListener('click', () => { const raw = localStorage.getItem(STORAGE_KEY); const records = raw ? JSON.parse(raw) : []; store.hydrate(records); persistedCount = records.length; paint() })
+      canvas.addEventListener('pointerdown', (event) => {
+        const { x, y } = eventPoint(event), activeToolId = store.state().activeToolId
+        if (activeToolId) {
+          pendingAnchors = [...pendingAnchors, host.toPoint(x, y)]
+          if (pendingAnchors.length === 2) { store.create(activeToolId, pendingAnchors); pendingAnchors = []; store.setActiveTool('') } else paint()
+          return
+        }
+        const hit = hitTestChartPointer(host, store, x, y, { tolerance: 80, handleRadius: 10 })
+        store.select(hit)
+        dragging = hit?.handleId ? hit : undefined
+      })
+      canvas.addEventListener('pointermove', (event) => { if (!dragging) return; const { x, y } = eventPoint(event); store.edit(dragging.drawingId, dragging.handleId, host.toPoint(x, y)) })
+      const endDrag = () => { dragging = undefined }
+      canvas.addEventListener('pointerup', endDrag); canvas.addEventListener('pointercancel', endDrag)
+      paint(); document.documentElement.dataset.previewReady = 'true'
+    </script>
+  </body>
+</html>
