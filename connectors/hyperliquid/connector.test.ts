@@ -1,7 +1,9 @@
-// Deterministic Hyperliquid and Lighter Account Fills connector checks with mocked CCXT clients; no network or CCXT import.
-import type { AccountFill, AccountFillsCapability, AccountFillsConnector, ModuleIdentity } from '../../contracts/index.ts'
-import { HYPERLIQUID_ACCOUNT_FILLS_DATA, HYPERLIQUID_IDENTITY, createHyperliquidConnector, normaliseHyperliquidAccountFill, type HyperliquidAccountFillsExchange } from './connector.ts'
-import { LIGHTER_ACCOUNT_FILLS_DATA, LIGHTER_IDENTITY, createLighterConnector, normaliseLighterAccountFill, type LighterAccountFillsExchange } from '../lighter/connector.ts'
+// Deterministic Hyperliquid public Trades/Candles/Order Book and #39 Account Fills connector checks plus Lighter Account Fills; mocked CCXT clients, no network or CCXT import.
+import type { AccountFill, AccountFillsCapability, AccountFillsConnector, Candle, DataCapability, ModuleIdentity, OrderBook, Timeframe, Trade } from '../../contracts/index.ts'
+import { TIMEFRAMES } from '../../contracts/index.ts'
+import { HYPERLIQUID_ACCOUNT_FILLS_DATA, HYPERLIQUID_AVAILABLE_DATA, HYPERLIQUID_IDENTITY, HYPERLIQUID_ORDER_BOOK_DATA, createHyperliquidConnector, normaliseHyperliquidAccountFill, normaliseHyperliquidCandle, normaliseHyperliquidOrderBook, normaliseHyperliquidTrade, type HyperliquidAccountFillsExchange, type HyperliquidMarketExchange } from './connector.ts'
+import { LIGHTER_ACCOUNT_FILLS_DATA, LIGHTER_AVAILABLE_DATA, LIGHTER_IDENTITY, createLighterConnector, normaliseLighterAccountFill, type LighterAccountFillsExchange } from '../lighter/connector.ts'
+import { createCandlesEngine, createOrderBookEngine, createTradesEngine } from '../../engine/index.ts'
 let checks = 0
 function check(condition: unknown, message: string): asserts condition { if (!condition) throw new Error(`FAIL: ${message}`); checks += 1 }
 function equal(actual: unknown, expected: unknown, message: string): void { check(actual === expected, `${message} (expected ${String(expected)}, got ${String(actual)})`) }
@@ -19,17 +21,17 @@ function fakeExchange(steps: readonly Step[] = []) {
   return { client, get unwatchCalls() { return unwatchCalls }, get closeCalls() { return closeCalls } }
 }
 interface ConnectorOptions { createExchange?: (address: string) => Promise<FakeExchange>; reconnectDelayMs?: (attempt: number) => number }
-interface VenueConfig { readonly name: string; readonly identity: ModuleIdentity; readonly data: readonly AccountFillsCapability[]; readonly normalise: (raw: unknown, address: string) => AccountFill | null; readonly create: (options: ConnectorOptions) => AccountFillsConnector }
+interface VenueConfig { readonly name: string; readonly identity: ModuleIdentity; readonly data: readonly AccountFillsCapability[]; readonly baseData: readonly DataCapability[]; readonly normalise: (raw: unknown, address: string) => AccountFill | null; readonly create: (options: ConnectorOptions) => AccountFillsConnector }
 const VENUES: readonly VenueConfig[] = [
-  { name: 'hyperliquid', identity: HYPERLIQUID_IDENTITY, data: HYPERLIQUID_ACCOUNT_FILLS_DATA, normalise: normaliseHyperliquidAccountFill, create: createHyperliquidConnector },
-  { name: 'lighter', identity: LIGHTER_IDENTITY, data: LIGHTER_ACCOUNT_FILLS_DATA, normalise: normaliseLighterAccountFill, create: createLighterConnector },
+  { name: 'hyperliquid', identity: HYPERLIQUID_IDENTITY, data: HYPERLIQUID_ACCOUNT_FILLS_DATA, baseData: HYPERLIQUID_AVAILABLE_DATA, normalise: normaliseHyperliquidAccountFill, create: createHyperliquidConnector },
+  { name: 'lighter', identity: LIGHTER_IDENTITY, data: LIGHTER_ACCOUNT_FILLS_DATA, baseData: LIGHTER_AVAILABLE_DATA, normalise: normaliseLighterAccountFill, create: createLighterConnector },
 ]
 const expected = (venue: string, over: Partial<AccountFill> = {}): AccountFill => ({ timestamp: T0, venue, address: ADDRESS, symbol: 'BTC', price: 42_000.5, quantity: 0.25, side: 'buy', tradeId: '42', ...over })
 async function metadataAndNormalisationCheck(): Promise<void> {
   for (const venue of VENUES) {
     const simple = venue.create({}), name = venue.name === 'hyperliquid' ? 'Hyperliquid' : 'Lighter', malformed: unknown[] = [null, 'x', {}, { ...rawTrade, symbol: 'ETH/USDC:USDC' }, { ...rawTrade, price: 0 }, { ...rawTrade, side: 'sell?' }, { ...rawTrade, timestamp: 1.5 }, { ...rawTrade, amount: '' }, { ...rawTrade, id: '' }]
     equal(`${simple.identity.id}/${simple.identity.displayName}/${simple.identity.version}/${simple.identity.author}`, `${venue.name}/${name}/0.1.0/0xViz`, `${venue.name} identity matches metadata`)
-    check(simple.identity === venue.identity && simple.accountFillsAvailableData === venue.data && simple.availableData.length === 0, `${venue.name} exposes stable identity and declared Account Fills capability`); same(simple.accountFillsAvailableData, [{ dataType: 'accountFills', instruments: ['BTC'] }], `${venue.name} declares BTC Account Fills`)
+    check(simple.identity === venue.identity && simple.accountFillsAvailableData === venue.data && simple.availableData === venue.baseData, `${venue.name} exposes stable identity and declared Account Fills capability`); same(simple.accountFillsAvailableData, [{ dataType: 'accountFills', instruments: ['BTC'] }], `${venue.name} declares BTC Account Fills`)
     let rejected = 0, addressError = ''
     try { simple.subscribeTrades('BTC', { onTrade() {} }) } catch { rejected += 1 }; try { simple.subscribeAccountFills('ETH', ADDRESS, { onAccountFill() {} }) } catch { rejected += 1 }; try { simple.subscribeAccountFills('BTC', `0x${'1'.repeat(64)}`, { onAccountFill() {} }) } catch (error) { rejected += 1; addressError = messageOf(error) }
     equal(rejected, 3, `${venue.name} rejects unsupported trades/instrument and non-public wallet secrets synchronously`); check(addressError.includes('read-only public addresses only'), `${venue.name} invalid address error states the read-only public-address rule`)
@@ -62,5 +64,157 @@ async function reconnectAndListenerCheck(): Promise<void> {
   const subscription = createHyperliquidConnector({ createExchange: () => Promise.resolve(failing.client), reconnectDelayMs: () => 0 }).subscribeAccountFills('BTC', ADDRESS, { onAccountFill() { throw listenerError }, onError(error) { errors.push(error); gotError.resolve() } })
   await gotError.promise; equal(errors[0], listenerError, 'throwing fill listener is isolated and reported to its own onError'); subscription.unsubscribe(); await tick()
 }
+const MARKET_INSTRUMENT = 'BTCUSDT', CCXT_SYMBOL = 'BTC/USDC:USDC'
+const rawMarketBuy = { symbol: CCXT_SYMBOL, id: '981894269203506', side: 'buy', price: 48586.8, amount: 0.003, timestamp: T0 }, rawMarketSell = { ...rawMarketBuy, id: 981894269203507, side: 'sell', price: '48500.5', amount: '0.01', timestamp: T0 + 100 }
+const expectedMarketTrade = (over: Partial<Trade> = {}): Trade => ({ timestamp: T0, venue: 'hyperliquid', symbol: MARKET_INSTRUMENT, price: 48586.8, quantity: 0.003, side: 'buy', tradeId: '981894269203506', ...over })
+const candleDurations: readonly [Timeframe, number][] = [['1m', 60_000], ['5m', 300_000], ['15m', 900_000], ['30m', 1_800_000], ['1h', 3_600_000], ['2h', 7_200_000], ['4h', 14_400_000], ['1d', 86_400_000], ['1w', 604_800_000]]
+const candleRow = [T0, 42000.1, 42010.5, 41995.2, 42005.7, 12.345]
+const expectedCandle = (timeframe: Timeframe, duration: number, at = T0, close = 42005.7, volume = 12.345): Candle => ({ openTime: at, closeTime: at + duration - 1, venue: 'hyperliquid', symbol: MARKET_INSTRUMENT, timeframe, open: 42000.1, high: 42010.5, low: 41995.2, close, volume })
+const rawBook = { symbol: CCXT_SYMBOL, timestamp: T0, bids: [['42000', '2'], [42000.5, 1.25]], asks: [[42002, 3], [42001, 0.5]] }
+const expectedBook = (timestamp = T0, bids = [{ price: 42000.5, quantity: 1.25 }, { price: 42000, quantity: 2 }], asks = [{ price: 42001, quantity: 0.5 }, { price: 42002, quantity: 3 }]): OrderBook => ({ timestamp, venue: 'hyperliquid', symbol: MARKET_INSTRUMENT, bids, asks })
+type MarketStep = { type: 'resolve'; value: unknown } | { type: 'reject'; error: unknown } | { type: 'pending' }
+function fakeMarketExchange(steps: readonly MarketStep[] = [], unwatchResult: () => Promise<unknown> = () => Promise.resolve()) {
+  const watchCalls: Array<{ method: 'trades' | 'candles' | 'book'; args: (string | undefined)[] }> = [], fetchCalls: string[] = [], unwatchCalls: Array<{ method: 'trades' | 'candles' | 'book'; args: (string | undefined)[] }> = [], pending: Array<{ resolve: (value: unknown) => void }> = []
+  let stepIndex = 0, closeCalls = 0
+  const next = (): Promise<unknown> => { const step = steps[stepIndex]; stepIndex += 1; if (step?.type === 'resolve') return Promise.resolve(step.value); if (step?.type === 'reject') return Promise.reject(step.error); return new Promise<unknown>((resolve) => { pending.push({ resolve }) }) }
+  const client: HyperliquidMarketExchange = {
+    watchTrades(symbol) { watchCalls.push({ method: 'trades', args: [symbol] }); return next() as Promise<readonly unknown[]> },
+    watchOHLCV(symbol, timeframe) { watchCalls.push({ method: 'candles', args: [symbol, timeframe] }); return next() as Promise<readonly unknown[]> },
+    watchOrderBook(symbol) { watchCalls.push({ method: 'book', args: [symbol] }); return next() },
+    fetchOHLCV(symbol, timeframe) { fetchCalls.push(`${symbol}:${timeframe}`); return next() as Promise<readonly unknown[]> },
+    unWatchTrades(symbol) { unwatchCalls.push({ method: 'trades', args: [symbol] }); return unwatchResult() },
+    unWatchOHLCV(symbol, timeframe) { unwatchCalls.push({ method: 'candles', args: [symbol, timeframe] }); return unwatchResult() },
+    unWatchOrderBook(symbol) { unwatchCalls.push({ method: 'book', args: [symbol] }); return unwatchResult() },
+    close() { closeCalls += 1; for (const item of pending.splice(0)) item.resolve([]); return Promise.resolve() },
+  }
+  return { client, watchCalls, fetchCalls, unwatchCalls, pending, get closeCalls() { return closeCalls } }
+}
+async function hyperliquidMarketMetadataCheck(): Promise<void> {
+  let marketCreated = false, fillsCreated = false
+  const connector = createHyperliquidConnector({ createMarketExchange: () => { marketCreated = true; return Promise.reject(new Error('unexpected')) }, createExchange: () => { fillsCreated = true; return Promise.reject(new Error('unexpected')) } })
+  check(connector.identity === HYPERLIQUID_IDENTITY && connector.accountFillsAvailableData === HYPERLIQUID_ACCOUNT_FILLS_DATA, 'public market connector preserves identity and Account Fills capability')
+  same(connector.availableData, [{ dataType: 'trades', instruments: ['BTCUSDT'] }, { dataType: 'candles', instruments: ['BTCUSDT'] }], 'availableData declares BTCUSDT trades and candles'); check(connector.availableData === HYPERLIQUID_AVAILABLE_DATA, 'availableData exposes the declared capability constant')
+  same(connector.orderBookAvailableData, [{ dataType: 'orderBook', instruments: ['BTCUSDT'] }], 'orderBookAvailableData declares BTCUSDT order book snapshots'); check(connector.orderBookAvailableData === HYPERLIQUID_ORDER_BOOK_DATA, 'orderBookAvailableData exposes the declared capability constant')
+  let rejected = 0, fetchRejected = 0
+  try { connector.subscribeTrades('ETHUSDT', { onTrade() {} }) } catch { rejected += 1 }; try { connector.subscribeCandles('ETHUSDT', '1m', { onCandle() {} }) } catch { rejected += 1 }; try { connector.subscribeCandles('BTCUSDT', '3m' as Timeframe, { onCandle() {} }) } catch { rejected += 1 }; try { connector.subscribeOrderBook('BTC', { onOrderBook() {} }) } catch { rejected += 1 }
+  equal(rejected, 4, 'public market subscriptions reject undeclared instruments and timeframes synchronously')
+  try { await connector.fetchCandleHistory('ETHUSDT', '1m') } catch { fetchRejected += 1 }; try { await connector.fetchCandleHistory('BTCUSDT', '3m' as Timeframe) } catch { fetchRejected += 1 }
+  equal(`${fetchRejected}/${marketCreated}/${fillsCreated}`, '2/false/false', 'fetchCandleHistory rejects invalid requests and invalid requests never start CCXT')
+}
+async function hyperliquidMarketNormalisationCheck(): Promise<void> {
+  same(normaliseHyperliquidTrade(rawMarketBuy, MARKET_INSTRUMENT), expectedMarketTrade(), 'CCXT unified public trade maps to the #16 Trade contract')
+  same(normaliseHyperliquidTrade(rawMarketSell, MARKET_INSTRUMENT), expectedMarketTrade({ timestamp: T0 + 100, price: 48500.5, quantity: 0.01, side: 'sell', tradeId: '981894269203507' }), 'numeric strings and numeric ids normalise for public trades')
+  const malformedTrades: unknown[] = [null, 'text', {}, { ...rawMarketBuy, symbol: 'BTC/USDT:USDT' }, { ...rawMarketBuy, timestamp: -1 }, { ...rawMarketBuy, timestamp: 1.5 }, { ...rawMarketBuy, price: 0 }, { ...rawMarketBuy, price: 'abc' }, { ...rawMarketBuy, amount: -1 }, { ...rawMarketBuy, amount: '' }, { ...rawMarketBuy, side: 'BUY' }, { ...rawMarketBuy, side: undefined }, { ...rawMarketBuy, id: '' }, { ...rawMarketBuy, id: 1.5 }]
+  for (const raw of malformedTrades) equal(normaliseHyperliquidTrade(raw, MARKET_INSTRUMENT), null, 'malformed trade payloads are dropped'); equal(normaliseHyperliquidTrade(rawMarketBuy, 'BTC'), null, 'trade normaliser rejects an undeclared instrument')
+  same(candleDurations.map(([tf]) => tf), [...TIMEFRAMES], 'test table covers the nine approved timeframes in order')
+  for (const [timeframe, duration] of candleDurations) same(normaliseHyperliquidCandle(candleRow, MARKET_INSTRUMENT, timeframe), expectedCandle(timeframe, duration), `OHLCV normalises to a Candle for ${timeframe}`)
+  const malformedCandles: unknown[] = [null, 'text', {}, [], [T0], [-1, 1, 2, 1, 2, 1], [1.5, 1, 2, 1, 2, 1], [T0, 0, 2, 1, 2, 1], [T0, 'abc', 2, 1, 2, 1], [T0, 1, 2, 1, 2, -1], [T0, 1, 2, 1, 2, Number.NaN], [T0, 3, 2, 1, 2, 1], [T0, 1, 2, 3, 2, 1], [T0, 1, 2, 1, 3, 1], [T0, 1, 1, 1, 1, '']]
+  for (const raw of malformedCandles) equal(normaliseHyperliquidCandle(raw, MARKET_INSTRUMENT, '1m'), null, 'malformed OHLCV rows are dropped'); equal(normaliseHyperliquidCandle(candleRow, MARKET_INSTRUMENT, '3m' as Timeframe), null, 'candle normaliser rejects an unsupported timeframe'); equal(normaliseHyperliquidCandle(candleRow, 'ETHUSDT', '1m'), null, 'candle normaliser rejects an undeclared instrument')
+  same(normaliseHyperliquidOrderBook(rawBook, MARKET_INSTRUMENT), expectedBook(), 'CCXT order book snapshot maps to the #33 contract with bids descending and asks ascending')
+  const malformedBooks: unknown[] = [null, 'text', {}, { ...rawBook, symbol: 'BTC/USDT:USDT' }, { ...rawBook, timestamp: -1 }, { ...rawBook, timestamp: 1.5 }, { ...rawBook, bids: 'none' }, { ...rawBook, asks: undefined }, { ...rawBook, bids: [['42000']] }, { ...rawBook, bids: [['abc', 1]] }, { ...rawBook, asks: [[42000, 0]] }, { ...rawBook, asks: [[42000, 1], null] }, { ...rawBook, bids: [[-42000, 1]] }]
+  for (const raw of malformedBooks) equal(normaliseHyperliquidOrderBook(raw, MARKET_INSTRUMENT), null, 'malformed order book snapshots are dropped'); equal(normaliseHyperliquidOrderBook(rawBook, 'ETHUSDT'), null, 'order book normaliser rejects an undeclared instrument')
+}
+async function hyperliquidCandleHistoryCheck(): Promise<void> {
+  const historyRows: readonly unknown[] = [[T0 + 60_000, 42000.1, 42010.5, 41995.2, 42006.5, 8.25], null, candleRow, [T0, 42000.1, 42010.5, 41995.2, 42007.5, 20]]
+  const fake = fakeMarketExchange(candleDurations.map(() => ({ type: 'resolve' as const, value: historyRows }))); let creates = 0
+  const connector = createHyperliquidConnector({ createMarketExchange: () => { creates += 1; return Promise.resolve(fake.client) } })
+  for (const [timeframe, duration] of candleDurations) same(await connector.fetchCandleHistory(MARKET_INSTRUMENT, timeframe), [expectedCandle(timeframe, duration, T0, 42007.5, 20), expectedCandle(timeframe, duration, T0 + 60_000, 42006.5, 8.25)], `fetchCandleHistory normalises, sorts and dedupes ${timeframe}`)
+  same(fake.fetchCalls, candleDurations.map(([tf]) => `${CCXT_SYMBOL}:${tf}`), 'fetchOHLCV uses the Hyperliquid BTCUSDT perpetual CCXT symbol for all nine timeframes')
+  equal(`${creates}/${fake.closeCalls}`, '9/9', 'each history fetch uses one lazy exchange and closes it after fetching')
+  const boom = new Error('history failed'), failing = fakeMarketExchange([{ type: 'reject', error: boom }]), badShape = fakeMarketExchange([{ type: 'resolve', value: 'not-an-array' }]); let rejects = 0
+  try { await createHyperliquidConnector({ createMarketExchange: () => Promise.resolve(failing.client) }).fetchCandleHistory(MARKET_INSTRUMENT, '1m') } catch (error) { equal(error, boom, 'fetchOHLCV rejection propagates'); rejects += 1 }
+  try { await createHyperliquidConnector({ createMarketExchange: () => Promise.resolve(badShape.client) }).fetchCandleHistory(MARKET_INSTRUMENT, '1m') } catch { rejects += 1 }
+  equal(`${rejects}/${failing.closeCalls}/${badShape.closeCalls}`, '2/1/1', 'failed and non-array history requests reject and close the client')
+}
+async function hyperliquidTradeStreamCheck(): Promise<void> {
+  const fake = fakeMarketExchange([{ type: 'resolve', value: [null, 'bad', rawMarketBuy, rawMarketSell] }, { type: 'pending' }]), delivered: Trade[] = [], errors: unknown[] = [], gotBoth = deferred<void>()
+  const subscription = createHyperliquidConnector({ createMarketExchange: () => Promise.resolve(fake.client), reconnectDelayMs: () => 0 }).subscribeTrades(MARKET_INSTRUMENT, { onTrade(trade) { delivered.push(trade); if (delivered.length === 2) gotBoth.resolve() }, onError(error) { errors.push(error) } })
+  await gotBoth.promise; same(fake.watchCalls[0], { method: 'trades', args: [CCXT_SYMBOL] }, 'watchTrades uses the Hyperliquid BTCUSDT perpetual CCXT symbol')
+  same(delivered, [expectedMarketTrade(), expectedMarketTrade({ timestamp: T0 + 100, price: 48500.5, quantity: 0.01, side: 'sell', tradeId: '981894269203507' })], 'valid public trades normalise in arrival order and malformed trades are dropped'); equal(errors.length, 0, 'normal trade stream produces no errors')
+  subscription.unsubscribe(); subscription.unsubscribe(); await tick()
+  same(fake.unwatchCalls, [{ method: 'trades', args: [CCXT_SYMBOL] }], 'idempotent unsubscribe sends one CCXT unWatchTrades'); equal(fake.closeCalls, 1, 'trade unsubscribe closes the CCXT client once'); equal(delivered.length, 2, 'late trade updates after unsubscribe are not delivered')
+}
+async function hyperliquidTeardownCheck(): Promise<void> {
+  const gate = deferred<void>(), fake = fakeMarketExchange([{ type: 'pending' }], () => gate.promise), errors: unknown[] = []
+  const subscription = createHyperliquidConnector({ createMarketExchange: () => Promise.resolve(fake.client) }).subscribeTrades(MARKET_INSTRUMENT, { onTrade() {}, onError(error) { errors.push(error) } })
+  await tick(); subscription.unsubscribe(); await tick(); equal(`${fake.unwatchCalls.length}/${fake.closeCalls}`, '1/0', 'unsubscribe starts CCXT unWatchTrades and waits before closing the client')
+  gate.resolve(); await tick(); equal(`${fake.unwatchCalls.length}/${fake.closeCalls}/${errors.length}`, '1/1/0', 'close runs after unWatchTrades settles with no teardown errors')
+  const stuck = fakeMarketExchange([{ type: 'pending' }], () => new Promise<unknown>(() => {})), stuckErrors: unknown[] = []
+  const stuckSub = createHyperliquidConnector({ createMarketExchange: () => Promise.resolve(stuck.client), unwatchTimeoutMs: 0 }).subscribeTrades(MARKET_INSTRUMENT, { onTrade() {}, onError(error) { stuckErrors.push(error) } })
+  await tick(); stuckSub.unsubscribe(); await new Promise((resolve) => setTimeout(resolve, 10)); equal(`${stuck.unwatchCalls.length}/${stuck.closeCalls}/${stuckErrors.length}`, '1/1/0', 'stuck unWatchTrades falls back to close after the bounded wait')
+}
+async function hyperliquidCandleStreamCheck(): Promise<void> {
+  const nextRow = [T0 + 60_000, 42000.1, 42010.5, 41995.2, 42006.5, 8.25], fake = fakeMarketExchange([{ type: 'resolve', value: [candleRow, null, nextRow] }, { type: 'pending' }]), delivered: Candle[] = [], errors: unknown[] = [], gotBoth = deferred<void>()
+  const subscription = createHyperliquidConnector({ createMarketExchange: () => Promise.resolve(fake.client), reconnectDelayMs: () => 0 }).subscribeCandles(MARKET_INSTRUMENT, '1m', { onCandle(candle) { delivered.push(candle); if (delivered.length === 2) gotBoth.resolve() }, onError(error) { errors.push(error) } })
+  await gotBoth.promise; same(fake.watchCalls[0], { method: 'candles', args: [CCXT_SYMBOL, '1m'] }, 'watchOHLCV uses the Hyperliquid BTCUSDT perpetual CCXT symbol and timeframe')
+  same(delivered, [expectedCandle('1m', 60_000), expectedCandle('1m', 60_000, T0 + 60_000, 42006.5, 8.25)], 'OHLCV rows normalise in arrival order and malformed rows are dropped'); equal(errors.length, 0, 'normal candle stream produces no errors')
+  subscription.unsubscribe(); subscription.unsubscribe(); await tick()
+  same(fake.unwatchCalls, [{ method: 'candles', args: [CCXT_SYMBOL, '1m'] }], 'idempotent unsubscribe sends one CCXT unWatchOHLCV'); equal(fake.closeCalls, 1, 'candle unsubscribe closes the CCXT client once'); equal(delivered.length, 2, 'late candle updates after unsubscribe are not delivered')
+}
+async function hyperliquidOrderBookStreamCheck(): Promise<void> {
+  const nextRaw = { ...rawBook, timestamp: T0 + 100, bids: [[42001, 1]], asks: [] }, fake = fakeMarketExchange([{ type: 'resolve', value: null }, { type: 'resolve', value: rawBook }, { type: 'resolve', value: nextRaw }]), delivered: OrderBook[] = [], gotBoth = deferred<void>()
+  const subscription = createHyperliquidConnector({ createMarketExchange: () => Promise.resolve(fake.client), reconnectDelayMs: () => 0 }).subscribeOrderBook(MARKET_INSTRUMENT, { onOrderBook(orderBook) { delivered.push(orderBook); if (delivered.length === 2) gotBoth.resolve() } })
+  await gotBoth.promise; same(fake.watchCalls[0], { method: 'book', args: [CCXT_SYMBOL] }, 'watchOrderBook uses the Hyperliquid BTCUSDT perpetual CCXT symbol')
+  same(delivered, [expectedBook(), expectedBook(T0 + 100, [{ price: 42001, quantity: 1 }], [])], 'full order book snapshots normalise in arrival order and malformed books are dropped')
+  subscription.unsubscribe(); subscription.unsubscribe(); await tick()
+  same(fake.unwatchCalls, [{ method: 'book', args: [CCXT_SYMBOL] }], 'idempotent order book unsubscribe sends one CCXT unWatchOrderBook'); equal(fake.closeCalls, 1, 'order book unsubscribe closes the CCXT client once'); equal(delivered.length, 2, 'late order book updates after unsubscribe are not delivered')
+}
+async function hyperliquidTradeReconnectCheck(): Promise<void> {
+  const boom = new Error('trade socket failed'), failed = fakeMarketExchange([{ type: 'reject', error: boom }]), recovered = fakeMarketExchange([{ type: 'resolve', value: [rawMarketBuy] }, { type: 'pending' }]), errors: unknown[] = [], received: Trade[] = [], gotTrade = deferred<void>(); let factoryCalls = 0
+  const subscription = createHyperliquidConnector({ createMarketExchange: () => { factoryCalls += 1; return Promise.resolve(factoryCalls === 1 ? failed.client : recovered.client) }, reconnectDelayMs: () => 0 }).subscribeTrades(MARKET_INSTRUMENT, { onTrade(trade) { received.push(trade); gotTrade.resolve() }, onError(error) { errors.push(error); throw new Error('onError failure must not break reconnect') } })
+  await gotTrade.promise; equal(`${factoryCalls}/${failed.closeCalls}/${errors.length}`, '2/1/1', 'trade error closes the failed client and recreates the exchange'); equal(errors[0], boom, 'trade transport error reported once through isolated onError'); same(received, [expectedMarketTrade()], 'public trades resume after reconnect')
+  subscription.unsubscribe(); await tick(); same(recovered.unwatchCalls, [{ method: 'trades', args: [CCXT_SYMBOL] }], 'unsubscribe releases the reconnected trade stream'); equal(`${recovered.closeCalls}/${errors.length}`, '1/1', 'reconnected trade client closes once with no extra errors')
+}
+async function hyperliquidCandleReconnectCheck(): Promise<void> {
+  const boom = new Error('candle socket failed'), listenerError = new Error('candle listener failed'), failed = fakeMarketExchange([{ type: 'reject', error: boom }]), recovered = fakeMarketExchange([{ type: 'resolve', value: [candleRow] }, { type: 'pending' }]), errors: unknown[] = [], received: Candle[] = [], gotCandle = deferred<void>(); let factoryCalls = 0
+  const subscription = createHyperliquidConnector({ createMarketExchange: () => { factoryCalls += 1; return Promise.resolve(factoryCalls === 1 ? failed.client : recovered.client) }, reconnectDelayMs: () => 0 }).subscribeCandles(MARKET_INSTRUMENT, '1m', { onCandle(candle) { received.push(candle); gotCandle.resolve(); if (received.length === 1) throw listenerError }, onError(error) { errors.push(error); throw new Error('onError failure must not break reconnect') } })
+  await gotCandle.promise; same(errors, [boom, listenerError], 'candle transport and listener errors are isolated and reported through onError'); equal(`${factoryCalls}/${failed.closeCalls}`, '2/1', 'candle error closes the failed client and recreates the exchange'); same(received, [expectedCandle('1m', 60_000)], 'candles resume after reconnect')
+  subscription.unsubscribe(); await tick(); same(recovered.unwatchCalls, [{ method: 'candles', args: [CCXT_SYMBOL, '1m'] }], 'unsubscribe releases the reconnected candle stream'); equal(`${recovered.closeCalls}/${errors.length}`, '1/2', 'reconnected candle client closes once with only the two recorded errors')
+}
+async function hyperliquidOrderBookReconnectCheck(): Promise<void> {
+  const boom = new Error('order book socket failed'), failed = fakeMarketExchange([{ type: 'reject', error: boom }]), recovered = fakeMarketExchange([{ type: 'resolve', value: rawBook }, { type: 'pending' }]), errors: unknown[] = [], received: OrderBook[] = [], gotBook = deferred<void>(); let factoryCalls = 0
+  const subscription = createHyperliquidConnector({ createMarketExchange: () => { factoryCalls += 1; return Promise.resolve(factoryCalls === 1 ? failed.client : recovered.client) }, reconnectDelayMs: () => 0 }).subscribeOrderBook(MARKET_INSTRUMENT, { onOrderBook(orderBook) { received.push(orderBook); gotBook.resolve() }, onError(error) { errors.push(error); throw new Error('onError failure must not break reconnect') } })
+  await gotBook.promise; equal(`${factoryCalls}/${failed.closeCalls}/${errors.length}`, '2/1/1', 'order book error closes the failed client and recreates the exchange'); same(errors, [boom], 'order book transport error reported once through isolated onError'); same(received, [expectedBook()], 'order book snapshots resume after reconnect')
+  subscription.unsubscribe(); await tick(); same(recovered.unwatchCalls, [{ method: 'book', args: [CCXT_SYMBOL] }], 'unsubscribe releases the reconnected order book stream'); equal(recovered.closeCalls, 1, 'reconnected order book client closes once')
+}
+async function hyperliquidOrderBookUnavailableCheck(): Promise<void> {
+  const errors: unknown[] = [], reported = deferred<void>(), unsupported: HyperliquidMarketExchange = { watchTrades: () => Promise.resolve([]), fetchOHLCV: () => Promise.resolve([]), watchOHLCV: () => Promise.resolve([]) }
+  const subscription = createHyperliquidConnector({ createMarketExchange: () => Promise.resolve(unsupported), reconnectDelayMs: () => 60_000 }).subscribeOrderBook(MARKET_INSTRUMENT, { onOrderBook() {}, onError(error) { errors.push(error); reported.resolve() } })
+  await reported.promise; equal(messageOf(errors[0]), 'CCXT watchOrderBook is unavailable for hyperliquid.', 'missing CCXT watchOrderBook reports the unavailable feature'); subscription.unsubscribe(); await tick()
+}
+async function hyperliquidTradesEngineSharingCheck(): Promise<void> {
+  const fake = fakeMarketExchange([{ type: 'pending' }]); let creates = 0
+  const connector = createHyperliquidConnector({ createMarketExchange: () => { creates += 1; return Promise.resolve(fake.client) }, reconnectDelayMs: () => 0 }), engine = createTradesEngine([connector]), request = { connectorId: 'hyperliquid', dataType: 'trades' as const, instrument: MARKET_INSTRUMENT }, first: Trade[] = [], second: Trade[] = []
+  const firstSub = engine.subscribeTrades(request, { onTrade(trade) { first.push(trade) } }), secondSub = engine.subscribeTrades(request, { onTrade(trade) { second.push(trade) } })
+  await tick(); equal(`${creates}/${fake.watchCalls.length}`, '1/1', 'Shared Trades engine starts one upstream exchange and one watchTrades for both consumers')
+  fake.pending.shift()!.resolve([rawMarketBuy]); await tick(); check(first[0] === second[0] && JSON.stringify(first) === JSON.stringify([expectedMarketTrade()]), 'Trades engine consumers receive the same shared normalised trade')
+  firstSub.unsubscribe(); firstSub.unsubscribe(); await tick(); equal(`${fake.unwatchCalls.length}/${fake.closeCalls}`, '0/0', 'releasing one Trades engine consumer keeps the shared upstream active')
+  secondSub.unsubscribe(); secondSub.unsubscribe(); await tick(); equal(`${fake.unwatchCalls.length}/${fake.closeCalls}`, '1/1', 'releasing the last Trades engine consumer releases the upstream once')
+}
+async function hyperliquidCandlesEngineSharingCheck(): Promise<void> {
+  const watchFake = fakeMarketExchange([{ type: 'pending' }]), historyFake = fakeMarketExchange([{ type: 'resolve', value: [candleRow] }]), fakes = [watchFake, historyFake], first: (readonly Candle[])[] = [], second: (readonly Candle[])[] = []; let creates = 0
+  const connector = createHyperliquidConnector({ createMarketExchange: () => Promise.resolve(fakes[creates++].client), reconnectDelayMs: () => 0 }), engine = createCandlesEngine([connector]), request = { connectorId: 'hyperliquid', dataType: 'candles' as const, instrument: MARKET_INSTRUMENT, timeframe: '1m' as const }
+  const firstSub = engine.subscribeCandles(request, { onCandles(candles) { first.push(candles) } }), secondSub = engine.subscribeCandles(request, { onCandles(candles) { second.push(candles) } })
+  await tick(); equal(`${creates}/${watchFake.watchCalls.length}/${historyFake.fetchCalls.length}/${historyFake.closeCalls}`, '2/1/1/1', 'Shared Candles engine starts one live watch exchange and one history fetch exchange')
+  check(second[0] === first[0] && JSON.stringify(first[0]) === JSON.stringify([expectedCandle('1m', 60_000)]), 'Candles engine consumers share one merged history series')
+  watchFake.pending.shift()!.resolve([[T0 + 60_000, 42000.1, 42010.5, 41995.2, 42006.5, 8.25]]); await tick()
+  same(first[1], [expectedCandle('1m', 60_000), expectedCandle('1m', 60_000, T0 + 60_000, 42006.5, 8.25)], 'live OHLCV update merges into the shared Candles engine series')
+  firstSub.unsubscribe(); firstSub.unsubscribe(); await tick(); equal(`${watchFake.unwatchCalls.length}/${watchFake.closeCalls}`, '0/0', 'releasing one Candles engine consumer keeps the live upstream active')
+  secondSub.unsubscribe(); secondSub.unsubscribe(); await tick(); same(watchFake.unwatchCalls, [{ method: 'candles', args: [CCXT_SYMBOL, '1m'] }], 'releasing the last Candles engine consumer sends one unWatchOHLCV'); equal(watchFake.closeCalls, 1, 'releasing the last Candles engine consumer closes the live client once')
+}
+async function hyperliquidOrderBookEngineSharingCheck(): Promise<void> {
+  const fake = fakeMarketExchange([{ type: 'pending' }]); let creates = 0
+  const connector = createHyperliquidConnector({ createMarketExchange: () => { creates += 1; return Promise.resolve(fake.client) }, reconnectDelayMs: () => 0 }), engine = createOrderBookEngine([connector]), request = { connectorId: 'hyperliquid', dataType: 'orderBook' as const, instrument: MARKET_INSTRUMENT }, first: OrderBook[] = [], second: OrderBook[] = []
+  const firstSub = engine.subscribeOrderBook(request, { onOrderBook(book) { first.push(book) } }), secondSub = engine.subscribeOrderBook(request, { onOrderBook(book) { second.push(book) } })
+  await tick(); equal(`${creates}/${fake.watchCalls.length}`, '1/1', 'Shared Order Book engine starts one upstream exchange and one watchOrderBook for both consumers')
+  fake.pending.shift()!.resolve(rawBook); await tick(); check(first[0] === second[0] && JSON.stringify(first) === JSON.stringify([expectedBook()]), 'Order Book engine consumers receive the same shared normalised snapshot')
+  firstSub.unsubscribe(); firstSub.unsubscribe(); await tick(); equal(`${fake.unwatchCalls.length}/${fake.closeCalls}`, '0/0', 'releasing one Order Book engine consumer keeps the shared upstream active')
+  secondSub.unsubscribe(); secondSub.unsubscribe(); await tick(); equal(`${fake.unwatchCalls.length}/${fake.closeCalls}`, '1/1', 'releasing the last Order Book engine consumer releases the upstream once')
+}
 await metadataAndNormalisationCheck(); await streamCheck(); await reconnectAndListenerCheck()
-console.log(`PASS: account fills connector checks (${checks} assertions)`)
+const accountFillsChecks = checks
+await hyperliquidMarketMetadataCheck(); await hyperliquidMarketNormalisationCheck(); await hyperliquidCandleHistoryCheck()
+await hyperliquidTradeStreamCheck(); await hyperliquidCandleStreamCheck(); await hyperliquidOrderBookStreamCheck(); await hyperliquidTeardownCheck()
+await hyperliquidTradeReconnectCheck(); await hyperliquidCandleReconnectCheck(); await hyperliquidOrderBookReconnectCheck(); await hyperliquidOrderBookUnavailableCheck()
+await hyperliquidTradesEngineSharingCheck(); await hyperliquidCandlesEngineSharingCheck(); await hyperliquidOrderBookEngineSharingCheck()
+console.log(`PASS: hyperliquid connector checks (${checks} assertions; ${accountFillsChecks} Account Fills assertions preserved)`)
