@@ -3,7 +3,7 @@
  * sparkline pattern (https://github.com/bklit/bklit-ui), without animation or hover.
  * MIT License, Copyright (c) 2026 uixmat. See THIRD_PARTY_NOTICES.md.
  */
-import { SPARKLINE_HEIGHT, SPARKLINE_WIDTH, buildSparklineLayout, describeSparkline, type SparklineCurve, type SparklineVariant } from './sparklineGeometry'
+import { SPARKLINE_HEIGHT, SPARKLINE_WIDTH, memoizedSparklineLayout, describeSparkline, type SparklineCurve, type SparklineVariant } from './sparklineGeometry'
 
 const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 })
 export const formatCompactValue = (value: number): string => compact.format(value)
@@ -24,7 +24,7 @@ export function Sparkline({
   values, variant = 'line', curve = 'monotone', height = SPARKLINE_HEIGHT, color = 'var(--chart-1)',
   format = formatCompactValue, ariaLabel, className,
 }: SparklineProps) {
-  const layout = buildSparklineLayout(values, { variant, curve, width: SPARKLINE_WIDTH, height })
+  const layout = memoizedSparklineLayout(values, { variant, curve, width: SPARKLINE_WIDTH, height })
   const classes = className ? `block w-full ${className}` : 'block w-full'
   return (
     <svg

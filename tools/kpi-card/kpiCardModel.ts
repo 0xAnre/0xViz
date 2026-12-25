@@ -114,8 +114,20 @@ export function classifyKpiSeries(snapshot: KpiSeriesSnapshotLike | undefined): 
   if (!snapshot || snapshot.lastPrice === undefined || !Number.isFinite(snapshot.lastPrice)) return 'loading'
   return snapshot.samples.length >= MIN_SPARKLINE_POINTS ? 'live' : 'insufficient'
 }
-export function kpiSeriesPrices(snapshot: KpiSeriesSnapshotLike | undefined): number[] {
-  return snapshot ? snapshot.samples.map((sample) => sample.price) : []
+/** Shared prices are only cached for immutable (frozen) snapshot objects and sample arrays. */
+const seriesPricesBySnapshot = new WeakMap<object, readonly number[]>()
+/** Derives prices once per immutable shared snapshot; mutable fixtures keep fresh arrays. */
+export function kpiSeriesPrices(snapshot: KpiSeriesSnapshotLike | undefined): readonly number[] {
+  if (!snapshot) return []
+  const cacheable = Object.isFrozen(snapshot) && Object.isFrozen(snapshot.samples)
+  if (cacheable) {
+    const cached = seriesPricesBySnapshot.get(snapshot)
+    if (cached) return cached
+  }
+  const prices = snapshot.samples.map((sample) => sample.price)
+  const result = cacheable ? Object.freeze(prices) : prices
+  if (cacheable) seriesPricesBySnapshot.set(snapshot, result)
+  return result
 }
 export interface KpiSeriesState { readonly status: KpiCardStatus; readonly snapshot?: KpiSeriesSnapshotLike; readonly message?: string }
 /** Delivery guard: first error sticks for initial sync, a later trade clears it and resyncs, stopped listeners stay isolated. */

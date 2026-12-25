@@ -20,7 +20,7 @@ const render = (component: any, props: any): string => renderToStaticMarkup(crea
 
 const server = await createServer({ server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom', logLevel: 'error' })
 try {
-  const { buildSparklineLayout: layout, resolveSparklineDomain: domain, describeSparkline: describe } = await server.ssrLoadModule('/ui/visualizations/sparklineGeometry.ts')
+  const { buildSparklineLayout: layout, memoizedSparklineLayout: sharedLayout, resolveSparklineDomain: domain, describeSparkline: describe } = await server.ssrLoadModule('/ui/visualizations/sparklineGeometry.ts')
   const { Sparkline, formatCompactValue } = await server.ssrLoadModule('/ui/visualizations/Sparkline.tsx')
   const { KpiCard } = await server.ssrLoadModule('/ui/visualizations/KpiCard.tsx')
 
@@ -45,6 +45,21 @@ try {
   check(bars.baselineY > 2 && bars.baselineY < 32, 'bar baseline sits inside chart')
   eq((layout([0, 2], { variant: 'bar' }).barsPath.match(/Z/g) ?? []).length, 1, 'zero-height bar omitted')
   check(layout([1, 2, 3], { variant: 'line', curve: 'linear' }).linePath !== layout([1, 2, 3], { variant: 'line', curve: 'step' }).linePath, 'curve option changes path')
+
+  const sharedValues = Object.freeze([10, 20, 15])
+  const sharedLine = sharedLayout(sharedValues, { variant: 'line', width: 100, height: 32 })
+  check(sharedLayout(sharedValues, { variant: 'line', width: 100, height: 32 }) === sharedLine, 'frozen shared values reuse one layout')
+  check(sharedLayout(sharedValues, { variant: 'line' }) === sharedLine, 'default options share the same cache entry')
+  check(sharedLayout(sharedValues, { variant: 'area', width: 100, height: 32 }) !== sharedLine, 'distinct variant gets its own cached layout')
+  check(sharedLayout(sharedValues, { variant: 'line', curve: 'step', width: 100, height: 32 }) !== sharedLine, 'distinct curve gets its own cached layout')
+  check(sharedLayout(sharedValues, { variant: 'line', height: 48 }) !== sharedLine, 'distinct height gets its own cached layout')
+  check(sharedLayout(Object.freeze([10, 20, 15]), { variant: 'line', width: 100, height: 32 }) !== sharedLine, 'distinct frozen arrays do not share layout')
+  check(sharedLayout(Object.freeze([2, -2, 3]), { variant: 'bar' }).barsPath.length > 0, 'cached bar layout keeps its bars path')
+  const mutableValues = [10, 20, 15]
+  const mutableFirst = sharedLayout(mutableValues, { variant: 'line' })
+  mutableValues.push(30)
+  const mutableSecond = sharedLayout(mutableValues, { variant: 'line' })
+  check(mutableFirst !== mutableSecond && mutableSecond.points.length === 4, 'mutable value arrays are never cached')
 
   const plain = (value: number) => String(value)
   eq(describe([], plain), 'No data', 'empty summary')
@@ -92,6 +107,7 @@ try {
     for (const match of source.matchAll(/from '([^']+)'/g)) {
       check(/^(\.\/|d3-(array|scale|shape)$)/.test(match[1]), `${file} only uses allowed imports (found ${match[1]})`)
     }
+    check(!/\b(?:setInterval|setTimeout|requestAnimationFrame|ResizeObserver|MutationObserver|IntersectionObserver|addEventListener)\b/.test(source), `${file} adds no timers, observers or event listeners`)
   }
   const pkg = JSON.parse(String((await server.ssrLoadModule('/package.json?raw')).default))
   for (const name of ['d3-array', 'd3-scale', 'd3-shape']) check(name in pkg.dependencies, `package.json declares ${name}`)
