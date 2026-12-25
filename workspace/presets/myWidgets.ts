@@ -4,7 +4,6 @@ import type { WidgetConfig } from '../core/model.ts'
 import { browserStorage, type LayoutStorageLike, type StoredContainer } from '../layoutStorage.ts'
 import { decodeShare, encodeShare } from '../sharing/share.ts'
 import { PERSONAL_OWNERSHIP, type WidgetPresetDefinition } from './model.ts'
-
 export const MY_WIDGETS_STORAGE_KEY = '0xviz-my-widgets', MY_WIDGETS_VERSION = 1, MY_WIDGETS_MAX_ENTRIES = 50
 export interface MyWidgetRecord extends WidgetPresetDefinition { readonly shareCode: string }
 export interface MyWidgetInput { readonly id?: string; readonly name: string; readonly description?: string; readonly container: StoredContainer; readonly widget: WidgetConfig }
@@ -19,7 +18,6 @@ const cleanText = (value: unknown, maxLength: number): string | undefined => typ
 const makeEntry = (stored: StoredRecord, container: StoredContainer, widget: WidgetConfig): Entry => ({
   stored, record: { kind: 'widget', id: stored.id, name: stored.name, description: stored.description, ownership: PERSONAL_OWNERSHIP, container, widget, shareCode: stored.shareCode },
 })
-
 function decodeEntry(value: unknown): Entry | null {
   if (!isRecord(value) || !hasOnlyKeys(value, ENTRY_KEYS)) return null
   const { id, name, description, shareCode } = value
@@ -49,8 +47,7 @@ function readEntries(storage: LayoutStorageLike): Entry[] {
 const writeEntries = (storage: LayoutStorageLike, entries: readonly Entry[]): boolean => {
   try { storage.setItem(MY_WIDGETS_STORAGE_KEY, JSON.stringify({ version: MY_WIDGETS_VERSION, widgets: entries.map((entry) => entry.stored) })); return true } catch { return false }
 }
-
-/** Creates a My Widgets store over injectable storage; absent/blocked storage falls back to memory. */
+/** Creates a My Widgets store over injectable storage; absent storage falls back to memory, while operational read/write failures return empty lists or error results without throwing. */
 export function createMyWidgetsStore(storage: LayoutStorageLike | null = browserStorage()): MyWidgetsStore {
   let memory = ''
   const resolved: LayoutStorageLike = storage ?? { getItem: () => (memory === '' ? null : memory), setItem: (_key, value) => { memory = value } }
