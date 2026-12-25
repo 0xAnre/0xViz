@@ -46,10 +46,16 @@ export type {
   DataSelection,
   DataType,
   DrawingToolMetadata,
+  ExtendedConnectorCapability,
+  ExtendedDataType,
+  FundingRateCapability,
   IndicatorMetadata,
+  LayerMetadata,
   ModuleIdentity,
   ModuleMetadata,
   ModuleType,
+  OpenInterestCapability,
+  PolymarketMarketsCapability,
   ToolMetadata,
 } from './module.ts'
 export type { OpenInterest } from './openInterest.ts'

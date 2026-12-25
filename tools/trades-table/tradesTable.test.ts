@@ -32,8 +32,13 @@ same(tradesTableSelectionRequest(complete), { connectorId: 'binance-usdm', dataT
 same([applyTradesTableSelection(complete, 'connectorId', 'binance-usdm'), applyTradesTableSelection(complete, 'instrument', 'BTCUSDT'), applyTradesTableSelection(complete, 'dataType', 'trades')], [{ connectorId: 'binance-usdm', instrument: '', dataType: '', value: '' }, { connectorId: 'binance-usdm', instrument: 'BTCUSDT', dataType: '', value: '' }, { connectorId: 'binance-usdm', instrument: 'BTCUSDT', dataType: 'trades', value: '' }], 'changing Connector, Instrument or Data type resets dependent choices')
 same([tradesTableSelectionRequest({ ...complete, dataType: 'candles' }), tradesTableSelectionRequest({ ...complete, value: '' })], [undefined, undefined], 'incomplete selections never build a Trades Table request')
 
-same(tradesTableConnectorOptions(moduleRegistry), [{ value: 'binance-usdm', label: 'Binance USD-M', disabled: false }], 'registry lists Binance USD-M as the compatible Connector')
+same(tradesTableConnectorOptions(moduleRegistry).map((option) => [option.value, option.label, option.disabled]), [
+  ['binance-usdm', 'Binance USD-M', false], ['hyperliquid', 'Hyperliquid', false], ['lighter', 'Lighter', false],
+  ['marketlens', 'MarketLens Hyperliquid L4', true], ['mdv', 'Market Data Vault', true], ['polymarket', 'Polymarket', true],
+], 'registry lists Binance USD-M, Hyperliquid and Lighter as compatible Trades Connectors and keeps extended-only Connectors disabled')
+check(tradesTableConnectorOptions(moduleRegistry).filter((option) => option.disabled).every((option) => option.reason?.includes('declares no available data') === true), 'disabled Connectors carry the registry compatibility reason')
 same(tradesTableInstrumentOptions(moduleRegistry, 'binance-usdm'), [{ value: 'BTCUSDT', label: 'BTCUSDT USD-M perpetual', disabled: false }], 'Binance USD-M lists BTCUSDT USD-M perpetual')
+same(tradesTableInstrumentOptions(moduleRegistry, 'hyperliquid'), [{ value: 'BTCUSDT', label: 'BTCUSDT USD-M perpetual', disabled: false }], 'Hyperliquid lists BTCUSDT USD-M perpetual for its base Trades capability')
 const dataTypes = tradesTableDataTypeOptions(moduleRegistry, 'binance-usdm', 'BTCUSDT')
 same(dataTypes.map((o) => [o.value, o.label, o.disabled]), [['trades', 'Trades', false], ['candles', 'Candles', true]], 'Trades is enabled and Candles is unavailable')
 check(dataTypes[1].reason?.includes('Trades Table does not support Candles') ?? false, 'unsupported Data type carries its reason')

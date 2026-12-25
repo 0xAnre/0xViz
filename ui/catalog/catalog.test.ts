@@ -6,7 +6,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createServer } from 'vite'
-import type { DrawingToolMetadata, IndicatorMetadata, ToolMetadata } from '../../contracts/index.ts'
+import type { DrawingToolMetadata, IndicatorMetadata, LayerMetadata, ToolMetadata } from '../../contracts/index.ts'
 
 let checks = 0
 function check(condition: unknown, message: string): asserts condition {
@@ -27,39 +27,103 @@ try {
   const { createModuleRegistry } = await server.ssrLoadModule('/app/registry.ts')
   const { listCatalog, filterCatalog, getCatalogEntry, formatCapability, serializeCatalog, MODULE_TYPE_LABELS } = catalog
 
+  const CANONICAL_ORDER = [
+    'candlestick-chart', 'kpi-card', 'trades-table',
+    'binance-usdm', 'hyperliquid', 'lighter', 'marketlens', 'mdv', 'polymarket',
+    'cvd', 'ema', 'order-book-imbalance', 'rolling-vwap', 'rolling-vwap-distance', 'rsi', 'time-based-vwap',
+    'anchored-vwap', 'fixed-range-volume-profile', 'line', 'rectangle',
+    'aggregated-liquidations', 'liquidation-event-marks', 'liquidation-levels', 'position-markers', 'stop-loss-levels', 'take-profit-levels',
+  ]
   const entries = listCatalog(moduleRegistry)
-  eq(entries.length, 4, 'catalog lists every installed metadata record')
-  same(entries.map((entry: any) => entry.id), ['candlestick-chart', 'kpi-card', 'trades-table', 'binance-usdm'], 'catalog order is canonical: type then ID')
-  const candlestick = entries[0]
+  const entry = (id: string): any => {
+    const found = getCatalogEntry(entries, id)
+    if (!found) throw new Error(`FAIL: missing catalog entry ${id}`)
+    return found
+  }
+  eq(entries.length, 26, 'catalog lists every installed metadata record')
+  same(entries.map((item: any) => item.id), CANONICAL_ORDER, 'catalog order is canonical: type then ID')
+  same(['tool', 'connector', 'indicator', 'drawing-tool', 'layer'].map((type) => filterCatalog(entries, { type }).length), [3, 6, 7, 4, 6], 'catalog covers every module type')
+
+  const candlestick = entry('candlestick-chart')
   eq(candlestick.type, 'tool', 'Candlestick Chart type matches registry')
   eq(candlestick.displayName, 'Candlestick Chart', 'Candlestick Chart display name matches registry')
   same(candlestick.capabilities, [{ dataType: 'candles', instruments: ['BTCUSDT'] }], 'Candlestick Chart capabilities match registry')
   same(candlestick.dataTypes, ['candles'], 'Candlestick Chart data types derive from capabilities')
-  const kpi = entries[1]
+  const kpi = entry('kpi-card')
   eq(kpi.type, 'tool', 'KPI Card type matches registry')
   eq(kpi.displayName, 'KPI Card', 'KPI Card display name matches registry')
   eq(kpi.version, '0.1.0', 'KPI Card version matches registry')
   eq(kpi.author, '0xViz', 'KPI Card author matches registry')
   same(kpi.capabilities, [{ dataType: 'trades', instruments: ['BTCUSDT'] }], 'KPI Card capabilities match registry')
   same(kpi.dataTypes, ['trades'], 'KPI Card data types derive from capabilities')
-  check(kpi.capabilities[0] !== MODULE_METADATA[0].capabilities[0], 'catalog copies capability records')
-  check(kpi.capabilities[0].instruments !== MODULE_METADATA[0].capabilities[0].instruments, 'catalog copies instrument lists')
-  const tradesTable = entries[2]
+  const kpiMetadata = MODULE_METADATA.find((record: any) => record.id === 'kpi-card')
+  check(kpi.capabilities[0] !== kpiMetadata.capabilities[0], 'catalog copies capability records')
+  check(kpi.capabilities[0].instruments !== kpiMetadata.capabilities[0].instruments, 'catalog copies instrument lists')
+  const tradesTable = entry('trades-table')
   eq(tradesTable.type, 'tool', 'Trades Table type matches registry')
   eq(tradesTable.displayName, 'Trades Table', 'Trades Table display name matches registry')
   same(tradesTable.capabilities, [{ dataType: 'trades', instruments: ['BTCUSDT'] }], 'Trades Table capabilities match registry')
   same(tradesTable.dataTypes, ['trades'], 'Trades Table data types derive from capabilities')
-  same(entries[3].capabilities, MODULE_METADATA[2].capabilities, 'connector capabilities match registry')
-  same(entries[3].dataTypes, ['trades', 'candles'], 'connector available data types derive from capabilities')
+
+  const binance = entry('binance-usdm')
+  eq(binance.type, 'connector', 'Binance USD-M type matches registry')
+  same(binance.capabilities, [
+    { dataType: 'trades', instruments: ['BTCUSDT'] },
+    { dataType: 'candles', instruments: ['BTCUSDT'] },
+    { dataType: 'orderBook', instruments: ['BTCUSDT'] },
+    { dataType: 'openInterest', instruments: ['BTCUSDT'] },
+    { dataType: 'fundingRate', instruments: ['BTCUSDT'] },
+    { dataType: 'liquidations', instruments: ['BTCUSDT'] },
+  ], 'Binance USD-M retains typed base data capabilities and typed extended connector capabilities')
+  same(binance.dataTypes, ['trades', 'candles'], 'connector base available data types derive from declaration order')
+  const binanceMetadata = MODULE_METADATA.find((record: any) => record.id === 'binance-usdm')
+  check(binance.capabilities[0] !== binanceMetadata.capabilities[0] && binance.capabilities[0].instruments !== binanceMetadata.capabilities[0].instruments, 'catalog copies base connector capability records')
+  check(binance.capabilities[2] !== binanceMetadata.extendedCapabilities[0] && binance.capabilities[2].instruments !== binanceMetadata.extendedCapabilities[0].instruments, 'catalog copies typed extended connector capability records')
+  same(entry('hyperliquid').capabilities, [
+    { dataType: 'trades', instruments: ['BTCUSDT'] },
+    { dataType: 'candles', instruments: ['BTCUSDT'] },
+    { dataType: 'orderBook', instruments: ['BTCUSDT'] },
+    { dataType: 'accountFills', instruments: ['BTC'] },
+  ], 'Hyperliquid keeps typed base data plus typed orderBook and accountFills capabilities')
+  same(entry('hyperliquid').dataTypes, ['trades', 'candles'], 'Hyperliquid base data types derive from capabilities')
+  same(entry('lighter').capabilities, [
+    { dataType: 'trades', instruments: ['BTCUSDT'] },
+    { dataType: 'orderBook', instruments: ['BTCUSDT'] },
+    { dataType: 'liquidations', instruments: ['BTCUSDT'] },
+    { dataType: 'accountFills', instruments: ['BTC'] },
+  ], 'Lighter keeps typed trades base plus typed orderBook, liquidations and accountFills capabilities')
+  same(entry('lighter').dataTypes, ['trades'], 'Lighter base data types derive from capabilities')
+  same(entry('marketlens').capabilities, [{ dataType: 'priceLevels', instruments: ['BTC'], profiles: ['liquidation', 'stop-loss', 'take-profit'] }], 'MarketLens retains the typed BTC priceLevels capability and profiles')
+  same(entry('marketlens').dataTypes, [], 'MarketLens declares no base data types')
+  same(entry('mdv').capabilities, [{ dataType: 'orderBook', instruments: ['BTCUSDT'] }], 'MDV retains the typed BTCUSDT orderBook capability')
+  same(entry('polymarket').capabilities, [{ dataType: 'markets', instruments: [] }, { dataType: 'orderBook', instruments: [] }], 'Polymarket keeps typed dynamic markets and orderBook capabilities without fixed instruments')
+  same(entry('polymarket').dataTypes, [], 'Polymarket declares no base data types')
+
+  eq(entry('ema').type, 'indicator', 'EMA type matches registry')
+  eq(entry('ema').displayName, 'EMA', 'EMA display name matches registry')
+  same(entry('ema').capabilities, ['input:candles', 'output:ema'], 'EMA capabilities match registry')
+  same(entry('ema').dataTypes, [], 'indicator string capabilities declare no base data types')
+  eq(entry('line').type, 'drawing-tool', 'Line type matches registry')
+  eq(entry('line').displayName, 'Line', 'Line display name matches registry')
+  same(entry('line').capabilities, ['line'], 'Line capabilities match registry')
+  eq(entry('aggregated-liquidations').type, 'layer', 'Aggregated Liquidations type matches registry')
+  eq(entry('aggregated-liquidations').displayName, 'Aggregated Liquidations', 'Aggregated Liquidations display name matches registry')
+  same(entry('aggregated-liquidations').capabilities, ['liquidations'], 'Aggregated Liquidations capabilities match registry')
+  same(entry('aggregated-liquidations').dataTypes, [], 'layer string capabilities declare no base data types')
+  same(entry('position-markers').capabilities, ['accountFills'], 'Position Markers capabilities match registry')
 
   const metadataOnly = { list: (type?: any) => moduleRegistry.list(type) }
-  same(listCatalog(metadataOnly).map((entry: any) => entry.id), ['candlestick-chart', 'kpi-card', 'trades-table', 'binance-usdm'], 'catalog reads only registry.list metadata')
-  same(listCatalog(moduleRegistry, { type: 'tool' }).map((entry: any) => entry.id), ['candlestick-chart', 'kpi-card', 'trades-table'], 'type filter narrows to tools')
-  same(listCatalog(moduleRegistry, { type: 'indicator' }), [], 'type filter with no matches returns empty')
-  same(listCatalog(moduleRegistry, { dataType: 'trades' }).map((entry: any) => entry.id), ['kpi-card', 'trades-table', 'binance-usdm'], 'data type filter matches declared data')
-  same(listCatalog(moduleRegistry, { dataType: 'candles' }).map((entry: any) => entry.id), ['candlestick-chart', 'binance-usdm'], 'candles data type filter matches declared data')
-  same(listCatalog(moduleRegistry, { type: 'connector', dataType: 'trades' }).map((entry: any) => entry.id), ['binance-usdm'], 'combined filters intersect')
-  same(listCatalog(moduleRegistry, { type: 'connector', dataType: 'candles' }).map((entry: any) => entry.id), ['binance-usdm'], 'combined candle filter intersects')
+  same(listCatalog(metadataOnly).map((item: any) => item.id), CANONICAL_ORDER, 'catalog reads only registry.list metadata')
+  same(listCatalog(moduleRegistry, { type: 'tool' }).map((item: any) => item.id), ['candlestick-chart', 'kpi-card', 'trades-table'], 'type filter narrows to tools')
+  same(listCatalog(moduleRegistry, { type: 'connector' }).map((item: any) => item.id), ['binance-usdm', 'hyperliquid', 'lighter', 'marketlens', 'mdv', 'polymarket'], 'type filter narrows to connectors')
+  same(listCatalog(moduleRegistry, { type: 'indicator' }).map((item: any) => item.id), ['cvd', 'ema', 'order-book-imbalance', 'rolling-vwap', 'rolling-vwap-distance', 'rsi', 'time-based-vwap'], 'type filter narrows to indicators')
+  same(listCatalog(moduleRegistry, { type: 'drawing-tool' }).map((item: any) => item.id), ['anchored-vwap', 'fixed-range-volume-profile', 'line', 'rectangle'], 'type filter narrows to drawing tools')
+  same(listCatalog(moduleRegistry, { type: 'layer' }).map((item: any) => item.id), ['aggregated-liquidations', 'liquidation-event-marks', 'liquidation-levels', 'position-markers', 'stop-loss-levels', 'take-profit-levels'], 'type filter narrows to layers')
+  same(listCatalog(moduleRegistry, { dataType: 'trades' }).map((item: any) => item.id), ['kpi-card', 'trades-table', 'binance-usdm', 'hyperliquid', 'lighter'], 'data type filter matches declared base data')
+  same(listCatalog(moduleRegistry, { dataType: 'candles' }).map((item: any) => item.id), ['candlestick-chart', 'binance-usdm', 'hyperliquid'], 'candles data type filter matches declared base data')
+  same(listCatalog(moduleRegistry, { type: 'connector', dataType: 'trades' }).map((item: any) => item.id), ['binance-usdm', 'hyperliquid', 'lighter'], 'combined filters intersect for trades connectors')
+  same(listCatalog(moduleRegistry, { type: 'connector', dataType: 'candles' }).map((item: any) => item.id), ['binance-usdm', 'hyperliquid'], 'combined candle filter intersects')
+  same(filterCatalog(entries, { type: 'indicator', dataType: 'trades' }), [], 'indicator capability names do not imply base data types')
 
   const tool: ToolMetadata = {
     id: 'candles-tool', displayName: 'Candles Tool', type: 'tool', version: '2.0.0', author: 'Test Author',
@@ -77,28 +141,42 @@ try {
     id: 'trend-drawing', displayName: 'Trend Drawing', type: 'drawing-tool', version: '0.2.0', author: 'Test Author',
     capabilities: ['trendline'],
   }
-  const customEntries = listCatalog(createModuleRegistry([drawing, indicator, tool]))
-  same(customEntries.map((entry: any) => entry.id), ['candles-tool', 'rsi-indicator', 'trend-drawing'], 'catalog sorts by module type then ID')
+  const layer: LayerMetadata = {
+    id: 'liquidation-layer', displayName: 'Liquidation Layer', type: 'layer', version: '0.3.0', author: 'Test Author',
+    capabilities: ['liquidations'],
+  }
+  const customEntries = listCatalog(createModuleRegistry([layer, drawing, indicator, tool]))
+  same(customEntries.map((item: any) => item.id), ['candles-tool', 'rsi-indicator', 'trend-drawing', 'liquidation-layer'], 'catalog sorts by module type then ID across base and layer types')
   same(customEntries[0].capabilities, tool.capabilities, 'data capabilities preserve registry shape')
   same(customEntries[0].dataTypes, ['candles', 'trades'], 'data types are distinct and keep declaration order')
   same(customEntries[1].capabilities, ['input:trades', 'output:rsi'], 'text capabilities match registry')
   same(customEntries[1].dataTypes, [], 'indicator declares no data types')
-  same(filterCatalog(customEntries, { dataType: 'candles' }).map((entry: any) => entry.id), ['candles-tool'], 'custom data type filter')
-  same(filterCatalog(customEntries, { type: 'drawing-tool' }).map((entry: any) => entry.id), ['trend-drawing'], 'custom type filter')
+  same(customEntries[3].capabilities, ['liquidations'], 'layer capabilities match registry')
+  same(customEntries[3].dataTypes, [], 'layer declares no data types')
+  same(filterCatalog(customEntries, { dataType: 'candles' }).map((item: any) => item.id), ['candles-tool'], 'custom data type filter')
+  same(filterCatalog(customEntries, { type: 'drawing-tool' }).map((item: any) => item.id), ['trend-drawing'], 'custom type filter')
+  same(filterCatalog(customEntries, { type: 'layer' }).map((item: any) => item.id), ['liquidation-layer'], 'custom layer filter')
 
   eq(getCatalogEntry(entries, 'kpi-card')?.displayName, 'KPI Card', 'lookup by ID finds entry')
+  eq(getCatalogEntry(entries, 'aggregated-liquidations')?.type, 'layer', 'lookup by ID finds layer entry')
   eq(getCatalogEntry(entries, 'missing'), undefined, 'unknown ID lookup returns undefined')
   eq(formatCapability({ dataType: 'trades', instruments: ['BTCUSDT', 'ETHUSDT'] }), 'trades: BTCUSDT, ETHUSDT', 'data capability formats with instruments')
   eq(formatCapability({ dataType: 'candles', instruments: [] }), 'candles', 'instrument-less data capability formats as data type')
+  eq(formatCapability({ dataType: 'priceLevels', instruments: ['BTC'], profiles: ['liquidation', 'stop-loss', 'take-profit'] }), 'priceLevels: BTC (liquidation, stop-loss, take-profit)', 'extended capability formats with instruments and profiles')
+  eq(formatCapability({ dataType: 'orderBook', instruments: ['BTCUSDT'] }), 'orderBook: BTCUSDT', 'extended capability formats with instruments')
+  eq(formatCapability({ dataType: 'markets', instruments: [] }), 'markets', 'instrument-less extended capability formats as data type')
   eq(formatCapability('output:rsi'), 'output:rsi', 'text capability formats verbatim')
 
   const serialized = serializeCatalog(entries)
   eq(serializeCatalog(entries), serialized, 'serialisation is repeatable')
   eq(serializeCatalog([...entries].reverse()), serialized, 'serialisation canonicalises entry order')
   const parsed = JSON.parse(serialized)
-  same(parsed.map((entry: any) => entry.id), ['candlestick-chart', 'kpi-card', 'trades-table', 'binance-usdm'], 'serialised catalog lists modules')
+  same(parsed.map((item: any) => item.id), CANONICAL_ORDER, 'serialised catalog lists modules in canonical order')
   same(Object.keys(parsed[0]), ['id', 'displayName', 'type', 'version', 'author', 'capabilities', 'dataTypes'], 'serialised fields are stable')
-  same(parsed[0].capabilities, [{ dataType: 'candles', instruments: ['BTCUSDT'] }], 'serialised capabilities match registry shape')
+  same(parsed[0].capabilities, [{ dataType: 'candles', instruments: ['BTCUSDT'] }], 'serialised base capabilities match registry shape')
+  same(parsed.find((item: any) => item.id === 'binance-usdm').capabilities, binance.capabilities, 'serialised typed extended connector capabilities match catalog entries')
+  same(parsed.find((item: any) => item.id === 'marketlens').capabilities, entry('marketlens').capabilities, 'serialised priceLevels profiles match catalog entries')
+  same(parsed.find((item: any) => item.id === 'aggregated-liquidations').capabilities, ['liquidations'], 'serialised layer capabilities match catalog entries')
 
   const emptyRegistry = createModuleRegistry([])
   const emptyEntries = listCatalog(emptyRegistry)
@@ -107,15 +185,16 @@ try {
   eq(getCatalogEntry(emptyEntries, 'unknown'), undefined, 'unknown lookup on empty catalog is undefined')
   eq(serializeCatalog(emptyEntries), '[]', 'empty catalog serialises as an empty list')
 
-  same(MODULE_TYPE_LABELS, { tool: 'Tool', connector: 'Connector', indicator: 'Indicator', 'drawing-tool': 'Drawing Tool' }, 'type labels match registered module types')
+  same(MODULE_TYPE_LABELS, { tool: 'Tool', connector: 'Connector', indicator: 'Indicator', 'drawing-tool': 'Drawing Tool', layer: 'Layer' }, 'type labels match registered module types')
 
   const html = render(CapabilitiesCatalog, { entries, onClose: () => {} })
   check(html.includes('aria-label="Capabilities catalog"') && html.includes('<h2') && html.includes('Capabilities catalog'), 'catalog renders a labelled region and heading')
-  check(html.includes('data-catalog-entry="candlestick-chart"') && html.includes('data-catalog-entry="kpi-card"') && html.includes('data-catalog-entry="trades-table"') && html.includes('data-catalog-entry="binance-usdm"'), 'catalog renders each installed module')
+  check(entries.every((item: any) => html.includes(`data-catalog-entry="${item.id}"`)), 'catalog renders every installed module')
+  check(html.includes('data-module-type="layer"') && html.includes('>Layer<'), 'catalog renders layer entries with the Layer type label')
   check(html.includes('KPI Card') && html.includes('kpi-card') && html.includes('0.1.0') && html.includes('0xViz'), 'catalog renders module identity fields')
-  check(html.includes('trades: BTCUSDT') && html.includes('candles: BTCUSDT') && html.includes('data-catalog-capability'), 'catalog renders declared capabilities')
+  check(html.includes('trades: BTCUSDT') && html.includes('candles: BTCUSDT') && html.includes('orderBook: BTCUSDT') && html.includes('priceLevels: BTC (liquidation, stop-loss, take-profit)') && html.includes('input:candles') && html.includes('data-catalog-capability'), 'catalog renders base, extended and string capabilities')
   check(html.includes('Supported data types') && html.includes('Available data types'), 'catalog labels supported and available data types')
-  check(html.includes('role="status"') && html.includes('4 of 4 modules'), 'catalog renders a result count status')
+  check(html.includes('role="status"') && html.includes('26 of 26 modules'), 'catalog renders a result count status')
   check(html.includes('aria-label="Close capabilities catalog"'), 'catalog exposes a labelled close action')
   check(html.includes('bg-card') && html.includes('text-card-foreground') && html.includes('text-muted-foreground') && html.includes('ring-foreground/10'), 'catalog uses semantic theme classes')
   const emptyHtml = render(CapabilitiesCatalog, { entries: [] })
