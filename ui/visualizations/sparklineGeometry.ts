@@ -24,6 +24,12 @@ export interface SparklineLayout {
 
 export const SPARKLINE_WIDTH = 100
 export const SPARKLINE_HEIGHT = 32
+export interface SparklineLayoutOptions {
+  variant: SparklineVariant
+  curve?: SparklineCurve
+  width?: number
+  height?: number
+}
 const POINT_PADDING = { top: 2, right: 1.5, bottom: 2, left: 1.5 }
 const BAR_PADDING = { top: 2, right: 0, bottom: 0, left: 0 }
 const curves: Record<SparklineCurve, CurveFactory> = { linear: curveLinear, monotone: curveMonotoneX, step: curveStep }
@@ -40,9 +46,29 @@ export function resolveSparklineDomain(values: readonly number[], includeZero = 
   return [min, max]
 }
 
+const sharedLayouts = new WeakMap<readonly number[], Map<string, SparklineLayout>>()
+const layoutKey = (options: SparklineLayoutOptions): string =>
+  `${options.variant}|${options.curve ?? 'monotone'}|${options.width ?? SPARKLINE_WIDTH}|${options.height ?? SPARKLINE_HEIGHT}`
+
+/**
+ * Reuses one layout per distinct frozen value array and option set, so widgets sharing a
+ * frozen snapshot (and its prices) share identical path work. Mutable arrays stay uncached.
+ */
+export function memoizedSparklineLayout(values: readonly number[], options: SparklineLayoutOptions): SparklineLayout {
+  if (!Object.isFrozen(values)) return buildSparklineLayout(values, options)
+  const key = layoutKey(options)
+  let layouts = sharedLayouts.get(values)
+  if (!layouts) { layouts = new Map(); sharedLayouts.set(values, layouts) }
+  const cached = layouts.get(key)
+  if (cached) return cached
+  const layout = buildSparklineLayout(values, options)
+  layouts.set(key, layout)
+  return layout
+}
+
 export function buildSparklineLayout(
   values: readonly number[],
-  options: { variant: SparklineVariant; curve?: SparklineCurve; width?: number; height?: number },
+  options: SparklineLayoutOptions,
 ): SparklineLayout {
   const { variant, curve = 'monotone', width = SPARKLINE_WIDTH, height = SPARKLINE_HEIGHT } = options
   const domain = resolveSparklineDomain(values, variant === 'bar')
