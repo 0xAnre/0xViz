@@ -2,7 +2,7 @@
 import type { AccountFill, AccountFillsCapability, AccountFillsConnector, Candle, DataCapability, ModuleIdentity, OrderBook, Timeframe, Trade } from '../../contracts/index.ts'
 import { TIMEFRAMES } from '../../contracts/index.ts'
 import { HYPERLIQUID_ACCOUNT_FILLS_DATA, HYPERLIQUID_AVAILABLE_DATA, HYPERLIQUID_IDENTITY, HYPERLIQUID_ORDER_BOOK_DATA, createHyperliquidConnector, normaliseHyperliquidAccountFill, normaliseHyperliquidCandle, normaliseHyperliquidOrderBook, normaliseHyperliquidTrade, type HyperliquidAccountFillsExchange, type HyperliquidMarketExchange } from './connector.ts'
-import { LIGHTER_ACCOUNT_FILLS_DATA, LIGHTER_AVAILABLE_DATA, LIGHTER_IDENTITY, createLighterConnector, normaliseLighterAccountFill, type LighterAccountFillsExchange } from '../lighter/connector.ts'
+import { LIGHTER_ACCOUNT_FILLS_DATA, LIGHTER_AVAILABLE_DATA, LIGHTER_IDENTITY, LIGHTER_LIQUIDATIONS_DATA, LIGHTER_ORDER_BOOK_DATA, createLighterConnector, normaliseLighterAccountFill, type LighterAccountFillsExchange } from '../lighter/connector.ts'
 import { createCandlesEngine, createOrderBookEngine, createTradesEngine } from '../../engine/index.ts'
 let checks = 0
 function check(condition: unknown, message: string): asserts condition { if (!condition) throw new Error(`FAIL: ${message}`); checks += 1 }
@@ -21,17 +21,17 @@ function fakeExchange(steps: readonly Step[] = []) {
   return { client, get unwatchCalls() { return unwatchCalls }, get closeCalls() { return closeCalls } }
 }
 interface ConnectorOptions { createExchange?: (address: string) => Promise<FakeExchange>; reconnectDelayMs?: (attempt: number) => number }
-interface VenueConfig { readonly name: string; readonly identity: ModuleIdentity; readonly data: readonly AccountFillsCapability[]; readonly baseData: readonly DataCapability[]; readonly normalise: (raw: unknown, address: string) => AccountFill | null; readonly create: (options: ConnectorOptions) => AccountFillsConnector }
+interface VenueConfig { readonly name: string; readonly identity: ModuleIdentity; readonly data: readonly AccountFillsCapability[]; readonly baseData: readonly DataCapability[]; readonly expectedData: readonly DataCapability[]; readonly normalise: (raw: unknown, address: string) => AccountFill | null; readonly create: (options: ConnectorOptions) => AccountFillsConnector }
 const VENUES: readonly VenueConfig[] = [
-  { name: 'hyperliquid', identity: HYPERLIQUID_IDENTITY, data: HYPERLIQUID_ACCOUNT_FILLS_DATA, baseData: HYPERLIQUID_AVAILABLE_DATA, normalise: normaliseHyperliquidAccountFill, create: createHyperliquidConnector },
-  { name: 'lighter', identity: LIGHTER_IDENTITY, data: LIGHTER_ACCOUNT_FILLS_DATA, baseData: LIGHTER_AVAILABLE_DATA, normalise: normaliseLighterAccountFill, create: createLighterConnector },
+  { name: 'hyperliquid', identity: HYPERLIQUID_IDENTITY, data: HYPERLIQUID_ACCOUNT_FILLS_DATA, baseData: HYPERLIQUID_AVAILABLE_DATA, expectedData: [{ dataType: 'trades', instruments: ['BTCUSDT'] }, { dataType: 'candles', instruments: ['BTCUSDT'] }], normalise: normaliseHyperliquidAccountFill, create: createHyperliquidConnector },
+  { name: 'lighter', identity: LIGHTER_IDENTITY, data: LIGHTER_ACCOUNT_FILLS_DATA, baseData: LIGHTER_AVAILABLE_DATA, expectedData: [{ dataType: 'trades', instruments: ['BTCUSDT'] }], normalise: normaliseLighterAccountFill, create: createLighterConnector },
 ]
 const expected = (venue: string, over: Partial<AccountFill> = {}): AccountFill => ({ timestamp: T0, venue, address: ADDRESS, symbol: 'BTC', price: 42_000.5, quantity: 0.25, side: 'buy', tradeId: '42', ...over })
 async function metadataAndNormalisationCheck(): Promise<void> {
   for (const venue of VENUES) {
     const simple = venue.create({}), name = venue.name === 'hyperliquid' ? 'Hyperliquid' : 'Lighter', malformed: unknown[] = [null, 'x', {}, { ...rawTrade, symbol: 'ETH/USDC:USDC' }, { ...rawTrade, price: 0 }, { ...rawTrade, side: 'sell?' }, { ...rawTrade, timestamp: 1.5 }, { ...rawTrade, amount: '' }, { ...rawTrade, id: '' }]
     equal(`${simple.identity.id}/${simple.identity.displayName}/${simple.identity.version}/${simple.identity.author}`, `${venue.name}/${name}/0.1.0/0xViz`, `${venue.name} identity matches metadata`)
-    check(simple.identity === venue.identity && simple.accountFillsAvailableData === venue.data && simple.availableData === venue.baseData, `${venue.name} exposes stable identity and declared Account Fills capability`); same(simple.accountFillsAvailableData, [{ dataType: 'accountFills', instruments: ['BTC'] }], `${venue.name} declares BTC Account Fills`)
+    check(simple.identity === venue.identity && simple.accountFillsAvailableData === venue.data && simple.availableData === venue.baseData, `${venue.name} exposes stable identity and declared Account Fills capability`); same(simple.accountFillsAvailableData, [{ dataType: 'accountFills', instruments: ['BTC'] }], `${venue.name} declares BTC Account Fills`); same(simple.availableData, venue.expectedData, `${venue.name} declares its availableData capabilities`)
     let rejected = 0, addressError = ''
     try { simple.subscribeTrades('BTC', { onTrade() {} }) } catch { rejected += 1 }; try { simple.subscribeAccountFills('ETH', ADDRESS, { onAccountFill() {} }) } catch { rejected += 1 }; try { simple.subscribeAccountFills('BTC', `0x${'1'.repeat(64)}`, { onAccountFill() {} }) } catch (error) { rejected += 1; addressError = messageOf(error) }
     equal(rejected, 3, `${venue.name} rejects unsupported trades/instrument and non-public wallet secrets synchronously`); check(addressError.includes('read-only public addresses only'), `${venue.name} invalid address error states the read-only public-address rule`)
@@ -39,6 +39,12 @@ async function metadataAndNormalisationCheck(): Promise<void> {
     same(venue.normalise({ ...rawTrade, takerOrMaker: 'maker' }, ADDRESS), expected(venue.name), `${venue.name} maker buy preserves the tracked account buy side`); same(venue.normalise({ ...rawTradeNext, takerOrMaker: 'taker' }, ADDRESS), expected(venue.name, { timestamp: T0 + 100, price: 42_100, side: 'sell', tradeId: '43' }), `${venue.name} taker sell preserves the tracked account sell side`)
     for (const bad of malformed) equal(venue.normalise(bad, ADDRESS), null, `${venue.name} drops malformed or undeclared fills`)
   }
+  const lighter = createLighterConnector({})
+  same(lighter.orderBookAvailableData, [{ dataType: 'orderBook', instruments: ['BTCUSDT'] }], 'Lighter Order Book capability declares BTCUSDT'); same(lighter.liquidationAvailableData, [{ dataType: 'liquidations', instruments: ['BTCUSDT'] }], 'Lighter Liquidations capability declares BTCUSDT')
+  check(lighter.orderBookAvailableData === LIGHTER_ORDER_BOOK_DATA && lighter.liquidationAvailableData === LIGHTER_LIQUIDATIONS_DATA, 'Lighter exposes declared Order Book and Liquidations capability constants')
+  let marketRejected = 0
+  try { lighter.subscribeTrades('BTC', { onTrade() {} }) } catch { marketRejected += 1 }; try { lighter.subscribeOrderBook('BTC', { onOrderBook() {} }) } catch { marketRejected += 1 }; try { lighter.subscribeLiquidations('BTC', { onLiquidation() {} }) } catch { marketRejected += 1 }
+  equal(marketRejected, 3, 'Lighter Trades, Order Book and Liquidations subscriptions reject undeclared instruments synchronously')
 }
 async function streamCheck(): Promise<void> {
   for (const venue of VENUES) {
