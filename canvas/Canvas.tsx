@@ -17,7 +17,8 @@ import {
   Container,
 } from '@/container/Container'
 import { createContainerIdentity } from '@/container/identity'
-import { loadLayout, saveLayout, type StoredLayout } from '@/workspace/layoutStorage'
+import type { StoredLayout } from '@/workspace/layoutStorage'
+import { WorkspaceNavigationShell, useWorkspaceNavigation, type WorkspaceNavigationController } from '@/ui/workspace-navigation'
 
 /** 0xDeck shows all eight resize directions. */
 const RESIZE_HANDLES = ['s', 'w', 'e', 'n', 'sw', 'nw', 'se', 'ne'] as const
@@ -78,15 +79,17 @@ function fromStoredLayout(stored: StoredLayout): CanvasState {
   return { containers, stackOrder: [...stored.stackOrder] }
 }
 
-export function Canvas() {
+export function CanvasScreen({ layout, active = true, onLayoutChange }: { layout: StoredLayout; active?: boolean; onLayoutChange: (layout: StoredLayout) => void }) {
   const { width, containerRef, mounted } = useContainerWidth()
-  const [initialCanvas] = useState<CanvasState>(() => fromStoredLayout(loadLayout()))
+  const [initialCanvas] = useState<CanvasState>(() => fromStoredLayout(layout))
   const [containers, setContainers] = useState<ContainerEntry[]>(initialCanvas.containers)
   const [stackOrder, setStackOrder] = useState<string[]>(initialCanvas.stackOrder)
   // State and refs change together so handlers and the test harness read current
   // values immediately, before the next render commits.
   const containersRef = useRef(containers)
   const stackOrderRef = useRef(stackOrder)
+  const onLayoutChangeRef = useRef(onLayoutChange); onLayoutChangeRef.current = onLayoutChange
+  const persist = useCallback((nextContainers: ContainerEntry[], nextStackOrder: string[]) => onLayoutChangeRef.current(toStoredLayout(nextContainers, nextStackOrder)), [])
 
   const createContainer = useCallback((title?: string) => {
     const taken = new Set(containersRef.current.map((entry) => entry.id))
@@ -112,9 +115,9 @@ export function Canvas() {
     const nextStackOrder = [...stackOrderRef.current, identity.id]
     stackOrderRef.current = nextStackOrder
     setStackOrder(nextStackOrder)
-    saveLayout(toStoredLayout(nextContainers, nextStackOrder))
+    persist(nextContainers, nextStackOrder)
     return identity.id
-  }, [])
+  }, [persist])
 
   const removeContainer = useCallback((id: string) => {
     const nextContainers = containersRef.current.filter((entry) => entry.id !== id)
@@ -123,8 +126,8 @@ export function Canvas() {
     const nextStackOrder = stackOrderRef.current.filter((stackedId) => stackedId !== id)
     stackOrderRef.current = nextStackOrder
     setStackOrder(nextStackOrder)
-    saveLayout(toStoredLayout(nextContainers, nextStackOrder))
-  }, [])
+    persist(nextContainers, nextStackOrder)
+  }, [persist])
 
   const bringToFront = useCallback((id: string) => {
     const prev = stackOrderRef.current
@@ -132,8 +135,8 @@ export function Canvas() {
     const nextStackOrder = [...prev.filter((stackedId) => stackedId !== id), id]
     stackOrderRef.current = nextStackOrder
     setStackOrder(nextStackOrder)
-    saveLayout(toStoredLayout(containersRef.current, nextStackOrder))
-  }, [])
+    persist(containersRef.current, nextStackOrder)
+  }, [persist])
 
   const handleLayoutChange = useCallback(
     (_layout: Layout, layouts: ResponsiveLayouts) => {
@@ -143,9 +146,9 @@ export function Canvas() {
       if (!nextContainers) return
       containersRef.current = nextContainers
       setContainers(nextContainers)
-      saveLayout(toStoredLayout(nextContainers, stackOrderRef.current))
+      persist(nextContainers, stackOrderRef.current)
     },
-    [],
+    [persist],
   )
 
   const handleInteractionStart = useCallback(
@@ -156,24 +159,23 @@ export function Canvas() {
   )
 
   // Development/test-only hook; replaced by product controls in a later slice.
-  useEffect(
-    () =>
-      installContainerTestHarness({
-        createContainer,
-        removeContainer,
-        listContainers: () => containersRef.current.map(({ id, title }) => ({ id, title })),
-        layout: () =>
-          containersRef.current.map(({ id, grid }) => ({
-            id,
-            x: grid.x,
-            y: grid.y,
-            w: grid.w,
-            h: grid.h,
-          })),
-        stackOrder: () => stackOrderRef.current,
-      }),
-    [createContainer, removeContainer],
-  )
+  useEffect(() => {
+    if (!active) return
+    return installContainerTestHarness({
+      createContainer,
+      removeContainer,
+      listContainers: () => containersRef.current.map(({ id, title }) => ({ id, title })),
+      layout: () =>
+        containersRef.current.map(({ id, grid }) => ({
+          id,
+          x: grid.x,
+          y: grid.y,
+          w: grid.w,
+          h: grid.h,
+        })),
+      stackOrder: () => stackOrderRef.current,
+    })
+  }, [active, createContainer, removeContainer])
 
   const layouts = useMemo(() => responsiveLayouts(containers), [containers])
 
@@ -212,6 +214,12 @@ export function Canvas() {
       )}
     </div>
   )
+}
+
+export interface CanvasProps { controller?: WorkspaceNavigationController }
+export function Canvas({ controller }: CanvasProps = {}) {
+  const internal = useWorkspaceNavigation(), nav = controller ?? internal, workspaceId = nav.activeWorkspaceId
+  return <WorkspaceNavigationShell controller={nav} renderScreen={(screen, index, active) => <CanvasScreen layout={screen.layout} active={active} onLayoutChange={(layout) => nav.updateScreenLayout(workspaceId, index, layout)} />} />
 }
 
 function stackIndex(order: string[], id: string): number {
