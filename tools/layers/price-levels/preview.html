@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en" data-theme="neutral" class="dark" style="color-scheme: dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:," />
+    <title>0xViz price levels layer preview harness</title>
+    <script>
+      window.__vizPreviewErrors = [];
+      addEventListener('error', (event) => window.__vizPreviewErrors.push(String(event.message || event.error || 'error')));
+      addEventListener('unhandledrejection', (event) => window.__vizPreviewErrors.push(String(event.reason || 'unhandledrejection')));
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <!-- Non-shipped local preview only (Vite dev URL /tools/layers/price-levels/preview.html); never imported by app/ or shipped layers. -->
+    <script type="module">
+      import { createElement as h, StrictMode, useEffect, useRef, useState } from 'react'
+      import { createRoot } from 'react-dom/client'
+      import '/app/app.css'
+      import { createPriceLevelsEngine } from '/engine/index.ts'
+      import { createChartAnalysisHost } from '/tools/chart/analysisHost.ts'
+      import { chartColors, cssColorToRgb } from '/tools/candlestick/chartModel.ts'
+      import { LayerSurface } from '/ui/chart/ChartAnalysisUi.tsx'
+      import { PRICE_LEVELS_LAYERS, createPriceLevelsLayers, priceLevelsAnalysisColors } from '/tools/layers/price-levels/layers.ts'
+      const INTERVAL = 60_000, T0 = 1_700_000_040_000, THEMES = ['neutral', 'stone', 'mauve', 'taupe', 'olive', 'black', 'cream'], BTN = 'rounded-sm border border-border px-2 py-1'
+      const closes = [42010, 42080, 42050, 42120, 42190, 42140, 42090, 42160, 42230, 42200, 42170, 42240]
+      // Preview-only deterministic fixture candles and profile snapshots; never imported by product code or product data.
+      const candles = closes.map((close, index) => { const open = index === 0 ? 42000 : closes[index - 1]; return { openTime: T0 + index * INTERVAL, open, high: Math.max(open, close) + 40, low: Math.min(open, close) - 40, close, volume: 10 + index } })
+      const level = (profile, side, price, quantity) => ({ timestamp: T0 + 11 * INTERVAL, venue: 'preview-fixture', symbol: 'BTC', profile, side, price, quantity })
+      const fixtures = {
+        liquidation: [level('liquidation', 'long', 41850, 1.2), level('liquidation', 'long', 41600, 0.4), level('liquidation', 'short', 42450, 0.9), level('liquidation', 'short', 42700, 2.3)],
+        'stop-loss': [level('stop-loss', 'long', 41920, 0.7), level('stop-loss', 'short', 42380, 1.5), level('stop-loss', 'short', 42620, 0.3)],
+        'take-profit': [level('take-profit', 'long', 42150, 0.5), level('take-profit', 'short', 41900, 0.8)],
+      }
+      const profileSnapshot = (profile) => ({ timestamp: T0 + 11 * INTERVAL, venue: 'preview-fixture', symbol: 'BTC', profile, levels: fixtures[profile] })
+      function createFixtureConnector() {
+        const state = { subscriptions: [], listeners: new Map() }
+        return {
+          identity: { id: 'preview-fixture', displayName: 'Preview price levels fixture', version: '0.0.0', author: 'preview-only' }, availableData: [],
+          priceLevelsAvailableData: [{ dataType: 'priceLevels', instruments: ['BTC'], profiles: PRICE_LEVELS_LAYERS.map((layer) => layer.profile) }],
+          subscribeTrades() { return { unsubscribe() {} } },
+          subscribePriceLevels(_instrument, profile, listener) { state.subscriptions.push(profile); state.listeners.set(profile, listener); return { unsubscribe() { if (state.listeners.get(profile) === listener) state.listeners.delete(profile) } } },
+          emit(profile, next) { state.listeners.get(profile)?.onPriceLevels(next) }, fail(profile, message) { state.listeners.get(profile)?.onError?.(new Error(message)) },
+          stats: () => ({ subscriptions: state.subscriptions.length, perProfile: PRICE_LEVELS_LAYERS.map((layer) => `${layer.profile}:${state.subscriptions.filter((profile) => profile === layer.profile).length}`).join(','), connected: state.listeners.size }),
+        }
+      }
+      function readColors() {
+        const style = getComputedStyle(document.documentElement), token = (name) => style.getPropertyValue(name)
+        const base = chartColors({ background: token('--chart-background'), foreground: token('--foreground'), mutedForeground: token('--muted-foreground'), up: token('--up'), down: token('--down'), series: [1, 2, 3, 4, 5].map((index) => token(`--chart-${index}`)) })
+        return { ...base, long: cssColorToRgb(token('--long')) ?? base.down, short: cssColorToRgb(token('--short')) ?? base.up }
+      }
+      function chromeOptions(lwc, colors) {
+        const line = { color: colors.crosshair, width: 1, style: lwc.LineStyle.LargeDashed, visible: true, labelVisible: true }
+        return {
+          autoSize: true, layout: { background: { type: lwc.ColorType.Solid, color: colors.background }, textColor: colors.labelText, attributionLogo: true, panes: { enableResize: true, separatorColor: colors.paneSeparator, separatorHoverColor: colors.paneSeparatorHover } },
+          grid: { vertLines: { visible: false }, horzLines: { visible: false } }, rightPriceScale: { textColor: colors.labelText, borderVisible: false }, timeScale: { textColor: colors.labelText, borderVisible: false, timeVisible: true, secondsVisible: false },
+          crosshair: { mode: lwc.CrosshairMode.Normal, vertLine: line, horzLine: line }, handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true }, handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: { time: true, price: true }, axisDoubleClickReset: { time: true, price: true } },
+        }
+      }
+      const candleOptions = (colors) => ({ upColor: colors.up, downColor: colors.down, borderVisible: false, borderUpColor: colors.up, borderDownColor: colors.down, wickUpColor: colors.up, wickDownColor: colors.down })
+      function applyScene(scene, snapshot) { scene.host.applyLayers(snapshot.layers); scene.host.applyColors(priceLevelsAnalysisColors(scene.colors)) }
+      function refreshColors(scene) { scene.colors = readColors(); scene.chart.applyOptions(chromeOptions(scene.lwc, scene.colors)); scene.priceSeries.applyOptions(candleOptions(scene.colors)); if (scene.snapshot) applyScene(scene, scene.snapshot) }
+      function Preview() {
+        const hostRef = useRef(null), sceneRef = useRef(null), snapshotRef = useRef(null)
+        const [snapshot, setSnapshot] = useState(null), [theme, setTheme] = useState('neutral'), [, setColorTick] = useState(0)
+        useEffect(() => {
+          const host = hostRef.current
+          if (!host) return
+          let disposed = false, observer = null
+          void import('lightweight-charts').then((lwc) => {
+            if (disposed) return
+            const colors = readColors(), chart = lwc.createChart(host, { ...chromeOptions(lwc, colors), width: Math.max(1, host.clientWidth), height: Math.max(1, host.clientHeight) })
+            const priceSeries = chart.addSeries(lwc.CandlestickSeries, candleOptions(colors))
+            priceSeries.setData(candles.map(({ openTime, open, high, low, close }) => ({ time: Math.floor(openTime / 1000), open, high, low, close }))); chart.timeScale().fitContent()
+            const analysisHost = createChartAnalysisHost({ chart, priceSeries, lwc }), connector = createFixtureConnector(), engine = createPriceLevelsEngine([connector])
+            const controller = createPriceLevelsLayers({ engine, connectorId: connector.identity.id, instrument: 'BTC', candles })
+            const scene = { lwc, chart, priceSeries, host: analysisHost, colors, connector, controller, snapshot: controller.snapshot() }
+            sceneRef.current = scene
+            const onChange = (next) => { scene.snapshot = next; snapshotRef.current = next; setSnapshot(next); applyScene(scene, next) }
+            const unsubscribe = controller.subscribe(onChange)
+            controller.start(); for (const definition of PRICE_LEVELS_LAYERS) connector.emit(definition.profile, profileSnapshot(definition.profile))
+            snapshotRef.current = controller.snapshot(); setSnapshot(snapshotRef.current); applyScene(scene, snapshotRef.current)
+            observer = new MutationObserver(() => { if (!disposed && sceneRef.current) refreshColors(sceneRef.current) }); observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+            window.__vizPriceLevelsPreview = {
+              snapshot: () => snapshotRef.current, panes: () => scene.host.panes(), colors: () => scene.colors, connectorStats: () => connector.stats(),
+              emit: (profile) => connector.emit(profile, profileSnapshot(profile)), empty: (profile) => connector.emit(profile, { ...profileSnapshot(profile), levels: [] }),
+              fail: (profile, message) => connector.fail(profile, message), clearCandles: () => controller.setCandles([]), restoreCandles: () => controller.setCandles(candles),
+              setVisible: (id, visible) => controller.setVisible(id, visible),
+            }
+            scene.cleanup = () => { unsubscribe(); controller.stop(); analysisHost.dispose(); chart.remove(); if (window.__vizPriceLevelsPreview) delete window.__vizPriceLevelsPreview }
+          })
+          return () => { disposed = true; observer?.disconnect(); sceneRef.current?.cleanup?.(); sceneRef.current = null }
+        }, [])
+        useEffect(() => {
+          const scene = sceneRef.current
+          if (!scene) return
+          document.documentElement.dataset.theme = theme; document.documentElement.classList.toggle('dark', theme !== 'cream'); document.documentElement.style.colorScheme = theme === 'cream' ? 'light' : 'dark'
+          refreshColors(scene)
+          setColorTick((tick) => tick + 1)
+        }, [theme])
+        const statuses = snapshot?.statuses ?? [], layers = snapshot?.layers ?? [], stats = sceneRef.current?.connector.stats() ?? { subscriptions: 0, perProfile: '', connected: 0 }
+        const items = statuses.map((status, index) => ({ id: status.id, label: status.label, placement: 'overlay', visible: layers[index]?.attachment.visible ?? true, seriesCount: layers[index]?.descriptors.filter((descriptor) => descriptor.price !== undefined).length ?? 0 }))
+        const emitAll = () => { for (const definition of PRICE_LEVELS_LAYERS) sceneRef.current?.connector.emit(definition.profile, profileSnapshot(definition.profile)) }
+        const actions = [
+          ['emit-all', 'Emit all profile snapshots', emitAll],
+          ['empty-take-profit', 'Empty take-profit levels', () => sceneRef.current?.connector.emit('take-profit', { ...profileSnapshot('take-profit'), levels: [] })],
+          ['fail-stop-loss', 'Fail stop-loss stream', () => sceneRef.current?.connector.fail('stop-loss', 'Preview fixture stream error.')],
+          ['clear-candles', 'Clear candles', () => sceneRef.current?.controller.setCandles([])],
+          ['restore-candles', 'Restore candles', () => sceneRef.current?.controller.setCandles(candles)],
+        ]
+        return h('div', { 'data-price-levels-preview': '', 'data-preview-theme': theme, className: 'min-h-screen bg-background p-4 text-foreground' },
+          h('p', { 'data-preview-status': '', className: 'mb-2 text-xs text-muted-foreground' }, 'Price Levels layers preview harness · Liquidation, Stop Loss and Take Profit overlays · 7 themes · preview-only fixture through the shared Price Levels Engine'),
+          h('div', { className: 'mb-2 flex flex-wrap items-center gap-1 text-xs' }, ...actions.map(([action, label, onClick]) => h('button', { key: action, type: 'button', 'data-preview-action': action, className: BTN, onClick }, label)), ...THEMES.map((name) => h('button', { key: name, type: 'button', 'data-theme-option': name, 'aria-pressed': theme === name, className: BTN, onClick: () => setTheme(name) }, name))),
+          h('div', { className: 'relative mb-2 overflow-hidden rounded-sm border border-border', style: { height: '540px', backgroundColor: 'var(--chart-background)' } },
+            h('div', { ref: hostRef, 'data-price-levels-chart': '', style: { width: '100%', height: '100%' } }),
+            h(LayerSurface, { items, onToggle: (id, visible) => sceneRef.current?.controller.setVisible(id, visible), onMove: () => {}, onRemove: (id) => sceneRef.current?.controller.setVisible(id, false) })),
+          h('aside', {
+            'data-price-levels-status-panel': '', 'data-price-levels-subscriptions': String(stats.subscriptions), 'data-price-levels-per-profile': stats.perProfile, 'data-price-levels-connected': String(stats.connected),
+            'data-preview-panes': JSON.stringify(sceneRef.current?.host.panes() ?? []), 'data-preview-colors': JSON.stringify({ long: sceneRef.current?.colors.long, short: sceneRef.current?.colors.short }),
+            'data-preview-series': JSON.stringify(layers.map((layer) => layer.descriptors.filter((descriptor) => descriptor.price !== undefined).length)), className: 'flex flex-wrap gap-3 text-[0.7rem]',
+          }, ...statuses.map((status) => h('div', { key: status.id, 'data-price-levels-status': status.id, 'data-status': status.status, className: 'min-w-64 rounded-sm border border-border p-2' },
+            h('p', { className: 'font-medium' }, status.label),
+            h('p', { 'data-status-source': '', className: 'text-muted-foreground' }, `${status.source.connectorId} · ${status.source.dataType} · ${status.source.instrument} · ${status.source.profile}`),
+            h('p', { 'data-status-state': '', className: 'text-muted-foreground' }, `status: ${status.status}${status.message ? ` — ${status.message}` : ''}`),
+            h('p', { 'data-status-counts': '', className: 'text-muted-foreground' }, `levels ${status.levelCount} · long ${status.longCount} · short ${status.shortCount} · points ${status.pointCount} · skipped ${status.skippedCount}${status.updatedAt === undefined ? '' : ` · updated ${status.updatedAt}`}`)))))
+      }
+      createRoot(document.getElementById('root')).render(h(StrictMode, null, h(Preview)))
+      requestAnimationFrame(() => { document.documentElement.dataset.previewReady = 'true' })
+    </script>
+  </body>
+</html>
