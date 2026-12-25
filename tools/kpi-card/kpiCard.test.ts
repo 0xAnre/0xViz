@@ -1,0 +1,119 @@
+/** Deterministic KPI Card checks (selection flow, compatibility, formatting, variants, states, metadata, import policy). */
+import { readFileSync } from 'node:fs'
+import type { ConnectorMetadata } from '../../contracts/index.ts'
+import { MODULE_METADATA, moduleRegistry } from '../../app/modules.ts'
+import { createModuleRegistry } from '../../app/registry.ts'
+import {
+  DEFAULT_SPARKLINE_VARIANT, EMPTY_KPI_CARD_SELECTION, KPI_CARD_ID, KPI_CARD_NAME, KPI_CARD_SUPPORTED_DATA, KPI_MENU_REASONS,
+  KPI_STATUS_MESSAGES, LAST_PRICE_LABEL, LAST_PRICE_VALUE, MIN_SPARKLINE_POINTS, SPARKLINE_VARIANTS, SPARKLINE_VARIANT_OPTIONS,
+  applyKpiSelection, classifyKpiSeries, formatLastPrice, isSparklineVariant, kpiConnectorOptions, kpiDataTypeOptions,
+  kpiInstrumentOptions, kpiMenuAvailability, kpiRequestKey, kpiSelectionRequest, kpiSeriesPrices, kpiValueOptions,
+  parseSparklineVariant, sparklineVariantLabel, createKpiSeriesListener, type KpiSeriesState,
+} from './kpiCardModel.ts'
+
+let checks = 0
+function check(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(`FAIL: ${message}`)
+  checks += 1
+}
+const eq = (actual: unknown, expected: unknown, message: string) =>
+  check(actual === expected, `${message} (expected ${String(expected)}, got ${String(actual)})`)
+const same = (actual: unknown, expected: unknown, message: string) => eq(JSON.stringify(actual), JSON.stringify(expected), message)
+
+same(kpiMenuAvailability(EMPTY_KPI_CARD_SELECTION), { connector: true, instrument: false, dataType: false, value: false }, 'blank KPI Card enables Connector only')
+const connected = applyKpiSelection(EMPTY_KPI_CARD_SELECTION, 'connectorId', 'binance-usdm')
+same(kpiMenuAvailability(connected), { connector: true, instrument: true, dataType: false, value: false }, 'Connector enables Instrument')
+const instrumented = applyKpiSelection(connected, 'instrument', 'BTCUSDT')
+same(kpiMenuAvailability(instrumented), { connector: true, instrument: true, dataType: true, value: false }, 'Instrument enables Data type')
+const typed = applyKpiSelection(instrumented, 'dataType', 'trades')
+same(kpiMenuAvailability(typed), { connector: true, instrument: true, dataType: true, value: true }, 'Data type enables Value')
+eq(kpiSelectionRequest(typed), undefined, 'missing Value has no shared Trades request')
+const complete = applyKpiSelection(typed, 'value', LAST_PRICE_VALUE)
+same(kpiSelectionRequest(complete), { connectorId: 'binance-usdm', dataType: 'trades', instrument: 'BTCUSDT' }, 'complete selection builds one shared Trades request')
+same(applyKpiSelection(complete, 'connectorId', 'binance-usdm'), { connectorId: 'binance-usdm', instrument: '', dataType: '', value: '' }, 'changing Connector resets dependent choices')
+same(applyKpiSelection(complete, 'instrument', 'BTCUSDT'), { connectorId: 'binance-usdm', instrument: 'BTCUSDT', dataType: '', value: '' }, 'changing Instrument resets Data type and Value')
+same(applyKpiSelection(complete, 'dataType', 'trades'), { connectorId: 'binance-usdm', instrument: 'BTCUSDT', dataType: 'trades', value: '' }, 'changing Data type resets Value')
+eq(kpiSelectionRequest({ ...complete, dataType: 'candles' }), undefined, 'Candles never builds a KPI Card Trades request')
+eq(kpiSelectionRequest({ ...complete, value: '' }), undefined, 'cleared Value stops the shared request')
+eq(kpiRequestKey(kpiSelectionRequest(complete)), kpiRequestKey(kpiSelectionRequest({ ...complete })), 'matching selections share one stream dependency key')
+check(kpiRequestKey(kpiSelectionRequest(complete)) !== kpiRequestKey(kpiSelectionRequest({ ...complete, connectorId: 'other' })), 'different Connector has a distinct stream key')
+eq(kpiRequestKey(undefined), '', 'missing request has an empty key')
+
+same(kpiConnectorOptions(moduleRegistry), [{ value: 'binance-usdm', label: 'Binance USD-M', disabled: false }], 'registry lists Binance USD-M as the compatible Connector')
+same(kpiInstrumentOptions(moduleRegistry, 'binance-usdm'), [{ value: 'BTCUSDT', label: 'BTCUSDT USD-M perpetual', disabled: false }], 'Binance USD-M lists BTCUSDT USD-M perpetual')
+const dataTypes = kpiDataTypeOptions(moduleRegistry, 'binance-usdm', 'BTCUSDT')
+same(dataTypes.map((option) => [option.value, option.label, option.disabled]), [['trades', 'Trades', false], ['candles', 'Candles', true]], 'Trades is enabled and Candles is unavailable')
+check(dataTypes[1].reason?.includes('KPI Card does not support Candles') ?? false, 'unsupported Data type carries its reason')
+same(kpiValueOptions(kpiMenuAvailability(typed)), [{ value: LAST_PRICE_VALUE, label: LAST_PRICE_LABEL, disabled: false }], 'Last Price is available after data selection')
+const blockedValue = kpiValueOptions(kpiMenuAvailability(instrumented))[0]
+check(blockedValue.disabled && blockedValue.reason === KPI_MENU_REASONS.value, 'Value is unavailable with its reason before Data type selection')
+
+const ethCandles: ConnectorMetadata = {
+  id: 'eth-candles', displayName: 'ETH Candles', type: 'connector', version: '1.0.0', author: 'test',
+  capabilities: [{ dataType: 'candles', instruments: ['ETHUSDT'] }],
+}
+const customRegistry = createModuleRegistry([...MODULE_METADATA, ethCandles])
+const ethConnector = kpiConnectorOptions(customRegistry).find((option) => option.value === 'eth-candles')
+check(ethConnector?.disabled === true && Boolean(ethConnector?.reason?.includes('kpi-card')), 'incompatible Connector stays listed disabled with registry reason')
+const ethInstrument = kpiInstrumentOptions(customRegistry, 'eth-candles')[0]
+check(ethInstrument?.disabled === true && Boolean(ethInstrument.reason?.includes('KPI Card does not support')), 'incompatible Instrument stays listed disabled with reason')
+same(kpiDataTypeOptions(customRegistry, 'eth-candles', 'BTCUSDT').map((option) => option.disabled), [true, true], 'each unsupported Data type is unavailable with a reason')
+same(kpiInstrumentOptions(customRegistry, 'missing'), [], 'unknown Connector has no Instrument options')
+
+eq(formatLastPrice(67432.1), '67,432.10', 'Last Price formats two fixed decimals with grouping')
+eq(formatLastPrice(100000), '100,000.00', 'whole Last Price keeps two decimals')
+eq(formatLastPrice(0), '0.00', 'zero Last Price formats deterministically')
+eq(formatLastPrice(Number.NaN), '—', 'non-finite Last Price stays an em dash')
+same(SPARKLINE_VARIANTS, ['line', 'area', 'bar'], 'Line, Area and Bar variants are supported')
+eq(DEFAULT_SPARKLINE_VARIANT, 'line', 'Line is the default Sparkline variant')
+eq(parseSparklineVariant(undefined), 'line', 'missing variant falls back to Line')
+eq(parseSparklineVariant('area'), 'area', 'Area variant parses')
+eq(parseSparklineVariant('bar'), 'bar', 'Bar variant parses')
+eq(parseSparklineVariant('pie'), 'line', 'unknown variant falls back to Line')
+check(isSparklineVariant('bar') && !isSparklineVariant('pie'), 'variant guard accepts only supported variants')
+same(SPARKLINE_VARIANT_OPTIONS, [{ value: 'line', label: 'Line', disabled: false }, { value: 'area', label: 'Area', disabled: false }, { value: 'bar', label: 'Bar', disabled: false }], 'variant options list Line, Area and Bar')
+eq(sparklineVariantLabel('area'), 'Area', 'variant label is human readable')
+
+eq(classifyKpiSeries(undefined), 'loading', 'inactive series stays loading')
+eq(classifyKpiSeries({ samples: [], lastPrice: undefined }), 'loading', 'no real points stays loading')
+eq(classifyKpiSeries({ samples: [], lastPrice: 67000 }), 'insufficient', 'one real Last Price without trend points is insufficient')
+eq(classifyKpiSeries({ samples: [{ price: 67000 }, { price: 67100 }], lastPrice: 67100 }), 'live', 'two real points make the Sparkline live')
+eq(MIN_SPARKLINE_POINTS, 2, 'Sparkline needs at least two points')
+same(kpiSeriesPrices({ samples: [{ price: 1 }, { price: 2 }], lastPrice: 2 }), [1, 2], 'series prices preserve sample order')
+same(kpiSeriesPrices(undefined), [], 'inactive series has no prices')
+check(KPI_STATUS_MESSAGES.loading.length > 0 && KPI_STATUS_MESSAGES.insufficient.includes('Insufficient data') && KPI_STATUS_MESSAGES.error.length > 0, 'loading, insufficient and error states have explicit messages')
+const delivered: KpiSeriesState[] = []
+const listener = createKpiSeriesListener((state) => delivered.push(state))
+listener.error(new Error('upstream down'), undefined)
+check(delivered[0]?.status === 'error' && !listener.syncAllowed, 'source error sets error state and blocks the initial sync')
+listener.error(new Error('still down'), undefined)
+check(delivered.length === 1, 'repeated error before a trade keeps a single error state')
+const recovered = { samples: [{ price: 67000 }, { price: 67100 }], lastPrice: 67100 }
+listener.trade(recovered)
+same(delivered[1], { status: 'live', snapshot: recovered }, 'reconnected trade clears the error and returns to live')
+check(listener.syncAllowed, 'sync is allowed again after a reconnected trade')
+listener.error(new Error('down again'), recovered); eq(delivered[2]?.status, 'error', 'subsequent errors stay reportable after recovery')
+listener.stop(); listener.trade(recovered); listener.error(new Error('ignored'))
+check(delivered.length === 3, 'stopped listener ignores later trades and errors')
+
+const metadata = MODULE_METADATA.find((record) => record.id === KPI_CARD_ID)
+check(metadata?.type === 'tool' && metadata.displayName === KPI_CARD_NAME && metadata.version === '0.1.0' && metadata.author === '0xViz', 'KPI Card metadata stays registered')
+same(metadata?.capabilities, KPI_CARD_SUPPORTED_DATA, 'Tool supportedData matches registry metadata capabilities')
+check(moduleRegistry.checkCompatibility(KPI_CARD_ID, 'binance-usdm').compatible, 'KPI Card is compatible with Binance USD-M Trades BTCUSDT')
+
+const toolSource = readFileSync(new URL('./KpiCardTool.tsx', import.meta.url), 'utf8')
+check(!/(?:from|import\()\s*['"]ccxt/i.test(toolSource), 'KPI Card Tool has no static CCXT import')
+check(!/new WebSocket|EventSource|fetch\(/.test(toolSource), 'KPI Card Tool opens no direct exchange connection')
+check(toolSource.includes('createTradesEngine') && toolSource.includes('subscribeTrades') && toolSource.includes('getTradesSeries'), 'KPI Card Tool consumes the shared bounded Trades series')
+check(toolSource.includes("from '../../ui/visualizations/KpiCard.tsx'") && toolSource.includes('sparklineVariant'), 'KPI Card Tool renders the pure KpiCard Sparkline variants')
+check(!toolSource.includes('Math.random') && !toolSource.includes('demo'), 'KPI Card Tool ships no synthetic product data')
+const modelSource = readFileSync(new URL('./kpiCardModel.ts', import.meta.url), 'utf8')
+check(!/\b(?:connectors|engine)\//.test(modelSource) && !toolSource.includes("from 'ccxt"), 'KPI Card model stays pure and free of CCXT')
+const containerSource = readFileSync(new URL('../../container/Container.tsx', import.meta.url), 'utf8')
+check(containerSource.includes('KpiCardTool') && containerSource.includes('HOSTED_TOOLS'), 'Container hosts KPI Card through its Tool header and body')
+const canvasSource = readFileSync(new URL('../../canvas/Canvas.tsx', import.meta.url), 'utf8')
+check(canvasSource.includes('HOSTED_TOOLS') && canvasSource.includes('data-widget-tool') && canvasSource.includes('createContainer(toolTitle)'), 'Canvas manual Tool choice creates a titled Container')
+const modulesSource = readFileSync(new URL('../../app/modules.ts', import.meta.url), 'utf8')
+check(modulesSource.includes("id: 'kpi-card'") && !modulesSource.includes('KpiCardTool'), 'static registry metadata loads no KPI Card implementation')
+
+console.log(`PASS: kpi card checks (${checks} assertions)`)

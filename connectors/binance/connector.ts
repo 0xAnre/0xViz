@@ -118,9 +118,10 @@ const binanceUsdmLoader = createCcxtLazyLoader<BinanceUsdmExchange>(() => import
 /** Lazily creates a CCXT Pro Binance USD-M client at stream or fetch use time. */
 async function defaultCreateExchange(): Promise<BinanceUsdmExchange> {
   const exchange = await binanceUsdmLoader.create()
-  const unwatchOhlcv = exchange.unWatchOHLCV?.bind(exchange), unwatchOrderBook = exchange.unWatchOrderBook?.bind(exchange), closeExchange = exchange.close?.bind(exchange)
+  const unwatchOhlcv = exchange.unWatchOHLCV?.bind(exchange), unwatchOrderBook = exchange.unWatchOrderBook?.bind(exchange), unwatchTrades = exchange.unWatchTrades?.bind(exchange), closeExchange = exchange.close?.bind(exchange)
   let pendingUnwatch: Promise<unknown> | undefined
   // CCXT's async unWatch sends after close() otherwise; settle unsubscribe first (bounded fallback).
+  if (unwatchTrades) exchange.unWatchTrades = (symbol) => (pendingUnwatch = Promise.resolve(unwatchTrades(symbol)).catch(() => {}))
   if (unwatchOhlcv) exchange.unWatchOHLCV = (symbol, timeframe) => (pendingUnwatch = Promise.resolve(unwatchOhlcv(symbol, timeframe)).catch(() => {}))
   if (unwatchOrderBook) exchange.unWatchOrderBook = (symbol) => (pendingUnwatch = Promise.resolve(unwatchOrderBook(symbol)).catch(() => {}))
   if (closeExchange) exchange.close = async () => {
