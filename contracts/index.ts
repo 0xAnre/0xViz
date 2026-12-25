@@ -1,5 +1,9 @@
 /** Shared contract barrel; importing it typechecks every contract module. */
 export type {
+  AccountFill, AccountFillSide, AccountFillsCapability, AccountFillsConnector, AccountFillsListener, AccountFillsSubscription,
+} from './accountFills.ts'
+export { ACCOUNT_FILLS_INSTRUMENT, normalisePublicWalletAddress } from './accountFills.ts'
+export type {
   AnalysisPoint, AnalysisSeries, AnalysisSeriesDescriptor, AnalysisSeriesKind,
   AnalysisSettings, ChartPlacement, LayerAttachment, NumericTolerance,
   ReferenceDataset, ValidationRecord,
