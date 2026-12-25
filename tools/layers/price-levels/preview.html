@@ -33,7 +33,7 @@
         'stop-loss': [level('stop-loss', 'long', 41920, 0.7), level('stop-loss', 'short', 42380, 1.5), level('stop-loss', 'short', 42620, 0.3)],
         'take-profit': [level('take-profit', 'long', 42150, 0.5), level('take-profit', 'short', 41900, 0.8)],
       }
-      const snapshot = (profile) => ({ timestamp: T0 + 11 * INTERVAL, venue: 'preview-fixture', symbol: 'BTC', profile, levels: fixtures[profile] })
+      const profileSnapshot = (profile) => ({ timestamp: T0 + 11 * INTERVAL, venue: 'preview-fixture', symbol: 'BTC', profile, levels: fixtures[profile] })
       function createFixtureConnector() {
         const state = { subscriptions: [], listeners: new Map() }
         return {
@@ -63,7 +63,7 @@
       function refreshColors(scene) { scene.colors = readColors(); scene.chart.applyOptions(chromeOptions(scene.lwc, scene.colors)); scene.priceSeries.applyOptions(candleOptions(scene.colors)); if (scene.snapshot) applyScene(scene, scene.snapshot) }
       function Preview() {
         const hostRef = useRef(null), sceneRef = useRef(null), snapshotRef = useRef(null)
-        const [snapshot, setSnapshot] = useState(null), [theme, setTheme] = useState('neutral')
+        const [snapshot, setSnapshot] = useState(null), [theme, setTheme] = useState('neutral'), [, setColorTick] = useState(0)
         useEffect(() => {
           const host = hostRef.current
           if (!host) return
@@ -79,12 +79,12 @@
             sceneRef.current = scene
             const onChange = (next) => { scene.snapshot = next; snapshotRef.current = next; setSnapshot(next); applyScene(scene, next) }
             const unsubscribe = controller.subscribe(onChange)
-            controller.start(); for (const definition of PRICE_LEVELS_LAYERS) connector.emit(definition.profile, snapshot(definition.profile))
+            controller.start(); for (const definition of PRICE_LEVELS_LAYERS) connector.emit(definition.profile, profileSnapshot(definition.profile))
             snapshotRef.current = controller.snapshot(); setSnapshot(snapshotRef.current); applyScene(scene, snapshotRef.current)
             observer = new MutationObserver(() => { if (!disposed && sceneRef.current) refreshColors(sceneRef.current) }); observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
             window.__vizPriceLevelsPreview = {
               snapshot: () => snapshotRef.current, panes: () => scene.host.panes(), colors: () => scene.colors, connectorStats: () => connector.stats(),
-              emit: (profile) => connector.emit(profile, snapshot(profile)), empty: (profile) => connector.emit(profile, { ...snapshot(profile), levels: [] }),
+              emit: (profile) => connector.emit(profile, profileSnapshot(profile)), empty: (profile) => connector.emit(profile, { ...profileSnapshot(profile), levels: [] }),
               fail: (profile, message) => connector.fail(profile, message), clearCandles: () => controller.setCandles([]), restoreCandles: () => controller.setCandles(candles),
               setVisible: (id, visible) => controller.setVisible(id, visible),
             }
@@ -97,13 +97,14 @@
           if (!scene) return
           document.documentElement.dataset.theme = theme; document.documentElement.classList.toggle('dark', theme !== 'cream'); document.documentElement.style.colorScheme = theme === 'cream' ? 'light' : 'dark'
           refreshColors(scene)
+          setColorTick((tick) => tick + 1)
         }, [theme])
         const statuses = snapshot?.statuses ?? [], layers = snapshot?.layers ?? [], stats = sceneRef.current?.connector.stats() ?? { subscriptions: 0, perProfile: '', connected: 0 }
         const items = statuses.map((status, index) => ({ id: status.id, label: status.label, placement: 'overlay', visible: layers[index]?.attachment.visible ?? true, seriesCount: layers[index]?.descriptors.filter((descriptor) => descriptor.price !== undefined).length ?? 0 }))
-        const emitAll = () => { for (const definition of PRICE_LEVELS_LAYERS) sceneRef.current?.connector.emit(definition.profile, snapshot(definition.profile)) }
+        const emitAll = () => { for (const definition of PRICE_LEVELS_LAYERS) sceneRef.current?.connector.emit(definition.profile, profileSnapshot(definition.profile)) }
         const actions = [
           ['emit-all', 'Emit all profile snapshots', emitAll],
-          ['empty-take-profit', 'Empty take-profit levels', () => sceneRef.current?.connector.emit('take-profit', { ...snapshot('take-profit'), levels: [] })],
+          ['empty-take-profit', 'Empty take-profit levels', () => sceneRef.current?.connector.emit('take-profit', { ...profileSnapshot('take-profit'), levels: [] })],
           ['fail-stop-loss', 'Fail stop-loss stream', () => sceneRef.current?.connector.fail('stop-loss', 'Preview fixture stream error.')],
           ['clear-candles', 'Clear candles', () => sceneRef.current?.controller.setCandles([])],
           ['restore-candles', 'Restore candles', () => sceneRef.current?.controller.setCandles(candles)],
