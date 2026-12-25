@@ -1,16 +1,18 @@
 // Deterministic Binance USD-M Trades and Candles connector checks with a mocked CCXT client; no network or CCXT import.
-import type { Candle, FundingRate, OpenInterest, Timeframe, Trade } from '../../contracts/index.ts'
+import type { Candle, FundingRate, OpenInterest, OrderBook, Timeframe, Trade } from '../../contracts/index.ts'
 import { TIMEFRAMES } from '../../contracts/index.ts'
 import type { BinanceUsdmExchange } from './connector.ts'
 import {
   BINANCE_USDM_AVAILABLE_DATA,
   BINANCE_USDM_EXTENDED_AVAILABLE_DATA,
   BINANCE_USDM_IDENTITY,
+  BINANCE_USDM_ORDER_BOOK_DATA,
   createBinanceUsdmConnector,
   createBinanceUsdmTradesConnector,
   normaliseCcxtCandle,
   normaliseCcxtFundingRate,
   normaliseCcxtOpenInterest,
+  normaliseCcxtOrderBook,
   normaliseCcxtTrade,
 } from './connector.ts'
 
@@ -91,6 +93,7 @@ async function metadataCheck(): Promise<void> {
     'availableData declares BTCUSDT trades and candles',
   )
   check(connector.availableData === BINANCE_USDM_AVAILABLE_DATA, 'availableData exposes the declared capability')
+  check(connector.orderBookAvailableData === BINANCE_USDM_ORDER_BOOK_DATA, 'orderBookAvailableData exposes the declared Order Book capability')
   equal(created, false, 'creating the connector does not start CCXT')
   let rejected = false
   try { connector.subscribeTrades('ETHUSDT', { onTrade() {} }) } catch { rejected = true }
@@ -447,8 +450,9 @@ async function derivativeMetadataCheck(): Promise<void> {
   check(connector.extendedAvailableData === BINANCE_USDM_EXTENDED_AVAILABLE_DATA, 'extendedAvailableData exposes the declared derivative capabilities')
   same(connector.extendedAvailableData, [
     { dataType: 'trades', instruments: ['BTCUSDT'] }, { dataType: 'candles', instruments: ['BTCUSDT'] },
+    { dataType: 'orderBook', instruments: ['BTCUSDT'] },
     { dataType: 'openInterest', instruments: ['BTCUSDT'] }, { dataType: 'fundingRate', instruments: ['BTCUSDT'] },
-  ], 'extended capabilities declare BTCUSDT trades, candles, openInterest and fundingRate')
+  ], 'extended capabilities declare BTCUSDT trades, candles, orderBook, openInterest and fundingRate')
   check(connector.availableData === BINANCE_USDM_AVAILABLE_DATA, 'base availableData stays trades and candles')
   let rejected = 0
   try { connector.subscribeOpenInterest('ETHUSDT', { onOpenInterest() {} }) } catch { rejected += 1 }
@@ -553,6 +557,81 @@ async function fundingRateStreamCheck(): Promise<void> {
   equal(factoryCalls, 2, 'shared funding stream never recreates the recovered exchange')
 }
 
+type OrderBookStep = { type: 'book'; raw: unknown } | { type: 'error'; error: unknown } | { type: 'pending' }
+const orderBookRaw = { symbol: 'BTC/USDT:USDT', timestamp: derivativeTimestamp, bids: [[42000.5, 1.25], ['42000', '2']], asks: [[42001, 0.5], [42002, 3]] }
+const expectedOrderBook: OrderBook = { timestamp: derivativeTimestamp, venue: 'binance-usdm', symbol: 'BTCUSDT', bids: [{ price: 42000.5, quantity: 1.25 }, { price: 42000, quantity: 2 }], asks: [{ price: 42001, quantity: 0.5 }, { price: 42002, quantity: 3 }] }
+const orderBookRawNext = { ...orderBookRaw, timestamp: derivativeTimestamp + 100, bids: [[42001, 1]], asks: [] }
+const expectedOrderBookNext: OrderBook = { ...expectedOrderBook, timestamp: derivativeTimestamp + 100, bids: [{ price: 42001, quantity: 1 }], asks: [] }
+function fakeOrderBookExchange(steps: readonly OrderBookStep[] = []) {
+  const requested: string[] = [], unwatched: string[] = [], pending: Array<(raw: unknown) => void> = []
+  let watchCalls = 0, closeCalls = 0
+  const client: BinanceUsdmExchange = {
+    watchTrades() { return Promise.resolve([]) }, fetchOHLCV() { return Promise.resolve([]) }, watchOHLCV() { return Promise.resolve([]) },
+    watchOrderBook(symbol: string) {
+      requested.push(symbol)
+      const step = steps[watchCalls++]
+      if (step?.type === 'book') return Promise.resolve(step.raw)
+      if (step?.type === 'error') return Promise.reject(step.error)
+      return new Promise<unknown>((resolve) => { pending.push(resolve) })
+    },
+    unWatchOrderBook(symbol: string) { unwatched.push(symbol); return Promise.resolve() },
+    close() { closeCalls += 1; for (const resolve of pending.splice(0)) resolve(orderBookRaw); return Promise.resolve() },
+  }
+  return { client, requested, unwatched, get closeCalls() { return closeCalls } }
+}
+async function orderBookNormalisationCheck(): Promise<void> {
+  same(normaliseCcxtOrderBook(orderBookRaw, 'BTCUSDT'), expectedOrderBook, 'CCXT order book snapshot maps to the OrderBook contract')
+  same(normaliseCcxtOrderBook(orderBookRawNext, 'BTCUSDT'), expectedOrderBookNext, 'empty book sides and numeric strings normalise')
+  equal(normaliseCcxtOrderBook(orderBookRaw, 'ETHUSDT'), null, 'order book normaliser rejects an undeclared instrument')
+  const malformed: unknown[] = [
+    null, 'text', {}, { ...orderBookRaw, symbol: 'ETH/USDT:USDT' }, { ...orderBookRaw, timestamp: -1 }, { ...orderBookRaw, timestamp: 1.5 },
+    { ...orderBookRaw, bids: 'none' }, { ...orderBookRaw, asks: undefined }, { ...orderBookRaw, bids: [[42000]] }, { ...orderBookRaw, bids: [['abc', 1]] },
+    { ...orderBookRaw, asks: [[42000, 0]] }, { ...orderBookRaw, asks: [[42000, 1], null] }, { ...orderBookRaw, bids: [[-42000, 1]] },
+  ]
+  for (const raw of malformed) equal(normaliseCcxtOrderBook(raw, 'BTCUSDT'), null, 'malformed order book snapshots are dropped')
+}
+async function orderBookStreamCheck(): Promise<void> {
+  const fake = fakeOrderBookExchange([{ type: 'book', raw: null }, { type: 'book', raw: orderBookRaw }, { type: 'book', raw: orderBookRawNext }])
+  const delivered: OrderBook[] = [], gotBoth = deferred<void>()
+  const connector = createBinanceUsdmConnector(fakeOptions(fake.client))
+  let rejected = 0
+  try { connector.subscribeOrderBook!('ETHUSDT', { onOrderBook() {} }) } catch { rejected += 1 }
+  equal(rejected, 1, 'subscribeOrderBook rejects an undeclared instrument synchronously')
+  const subscription = connector.subscribeOrderBook!('BTCUSDT', {
+    onOrderBook(orderBook) { delivered.push(orderBook); if (delivered.length === 2) gotBoth.resolve() },
+  })
+  await gotBoth.promise
+  equal(fake.requested[0], 'BTC/USDT:USDT', 'watchOrderBook uses the USD-M BTCUSDT perpetual symbol')
+  same(delivered, [expectedOrderBook, expectedOrderBookNext], 'valid order book snapshots normalise in arrival order and malformed books are dropped')
+  subscription.unsubscribe(); subscription.unsubscribe()
+  await tick()
+  same(fake.unwatched, ['BTC/USDT:USDT'], 'idempotent order book unsubscribe sends one CCXT unWatchOrderBook')
+  equal(fake.closeCalls, 1, 'order book unsubscribe closes the CCXT socket once')
+  equal(delivered.length, 2, 'late order book updates after unsubscribe are not delivered')
+}
+async function orderBookErrorReconnectCheck(): Promise<void> {
+  const boom = new Error('order book socket failed'), failed = fakeOrderBookExchange([{ type: 'error', error: boom }])
+  const recovered = fakeOrderBookExchange([{ type: 'book', raw: orderBookRaw }])
+  const errors: unknown[] = [], received: OrderBook[] = [], gotBook = deferred<void>()
+  let factoryCalls = 0
+  const subscription = createBinanceUsdmConnector({
+    createExchange: () => { factoryCalls += 1; return Promise.resolve(factoryCalls === 1 ? failed.client : recovered.client) },
+    reconnectDelayMs: () => 0,
+  }).subscribeOrderBook!('BTCUSDT', {
+    onOrderBook(orderBook) { received.push(orderBook); gotBook.resolve() },
+    onError(error) { errors.push(error); throw new Error('onError listener failure must not break reconnect') },
+  })
+  await gotBook.promise
+  equal(`${factoryCalls}/${failed.closeCalls}`, '2/1', 'order book error closes the failed client and recreates the exchange')
+  same(errors, [boom], 'order book transport error reported once through onError')
+  equal(recovered.requested[0], 'BTC/USDT:USDT', 'reconnected client watches the same order book symbol')
+  same(received, [expectedOrderBook], 'order books resume after reconnect')
+  subscription.unsubscribe()
+  await tick()
+  same(recovered.unwatched, ['BTC/USDT:USDT'], 'unsubscribe releases the reconnected order book stream')
+  equal(recovered.closeCalls, 1, 'reconnected order book client socket is closed once')
+}
+
 async function main(): Promise<void> {
   await metadataCheck()
   await normalisationCheck()
@@ -568,6 +647,9 @@ async function main(): Promise<void> {
   await derivativeNormalisationCheck()
   await openInterestSharingCheck()
   await fundingRateStreamCheck()
+  await orderBookNormalisationCheck()
+  await orderBookStreamCheck()
+  await orderBookErrorReconnectCheck()
   console.log(`PASS: binance connector checks (${checks} assertions)`)
 }
 
