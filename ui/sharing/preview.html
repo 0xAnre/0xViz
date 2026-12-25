@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en" data-theme="neutral" class="dark" style="color-scheme: dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:," />
+    <title>0xViz sharing preview harness</title>
+    <script>
+      window.__vizPreviewErrors = []; window.__vizPreviewOpened = [];
+      addEventListener('error', (event) => window.__vizPreviewErrors.push(String(event.message || event.error || 'error')));
+      addEventListener('unhandledrejection', (event) => window.__vizPreviewErrors.push(String(event.reason || 'unhandledrejection')));
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <!-- Non-shipped local preview only (Vite dev URL /ui/sharing/preview.html); never imported by app/. -->
+    <script type="module">
+      import { createElement as h, StrictMode, useEffect } from 'react'
+      import { createRoot } from 'react-dom/client'
+      import '/app/app.css'
+      import { createWorkspace } from '/workspace/core/model.ts'
+      import { SharingPanel } from '/ui/sharing/SharingPanel.tsx'
+      const themes = ['neutral', 'stone', 'mauve', 'taupe', 'olive', 'black', 'cream']
+      const container = { id: 'preview-container', title: 'KPI Card', x: 0, y: 0, w: 12, h: 18 }
+      // Preview-only fixture values; never imported by product code or product data.
+      const widget = { containerId: container.id, toolId: 'kpi-card', connectorId: 'binance-usdm', dataType: 'trades', instrument: 'BTCUSDT',
+        settings: { decimals: 2, apiKey: 'preview-api-key-fixture', trackedWallets: ['0x000000000000000000000000000000000000dEaD'], candles: ['preview-market-payload'], script: 'alert(1)', keep: 'safe' },
+        requiredModules: [{ id: 'kpi-card', version: '^0.1.0' }, { id: 'binance-usdm', version: '^0.1.0' }] }
+      const base = createWorkspace('preview-workspace', 'Preview Workspace')
+      const workspace = { ...base, settings: { defaultTimeframe: '1h', apiSecret: 'preview-secret-fixture', email: 'preview@example.invalid' },
+        screens: base.screens.map((screen, index) => index === 0 ? { ...screen, layout: { containers: [container], stackOrder: [container.id] }, widgets: [widget] } : screen) }
+      const workspaceSource = { kind: 'workspace', workspace }, widgetSource = { kind: 'widget', container, widget }
+      const onOpen = (share) => window.__vizPreviewOpened.push({ kind: share.kind, canOpen: share.canOpen })
+      function Preview() {
+        useEffect(() => { document.documentElement.dataset.previewReady = 'true' }, [])
+        return h('div', { className: 'min-h-screen overflow-auto bg-background p-4 text-foreground' },
+          h('p', { 'data-preview-status': '', className: 'mb-3 text-xs text-muted-foreground' }, 'Sharing preview harness · 7 themes · workspace and widget export/import · Copy Code / Paste Code · built-in presets'),
+          ...themes.map((theme) => h('section', { key: theme, 'data-theme': theme, 'data-preview-theme': theme, className: 'mb-4 rounded-lg bg-background p-3 ring-1 ring-foreground/10' },
+            h('h2', { className: 'mb-2 text-xs font-semibold' }, theme),
+            h('div', { className: 'grid gap-3 md:grid-cols-2' }, h(SharingPanel, { source: workspaceSource, onOpen }), h(SharingPanel, { source: widgetSource, onOpen })))))
+      }
+      createRoot(document.getElementById('root')).render(h(StrictMode, null, h(Preview)))
+    </script>
+  </body>
+</html>
