@@ -10,7 +10,7 @@ const messageOf = (error: unknown): string => error instanceof Error ? error.mes
 const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>((res) => { resolve = res }); return { promise, resolve } }
 const ADDRESS = '0x000000000000000000000000000000000000dEaD', T0 = 1_700_000_023_000
-const rawTrade = { symbol: 'BTC/USDC:USDC', side: 'buy', price: '42000.5', amount: '0.25', timestamp: T0, id: 42 }, rawTradeNext = { ...rawTrade, side: 'sell', price: '42100', timestamp: T0 + 100, id: '43' }
+const rawTrade = { symbol: 'BTC/USDC:USDC', side: 'buy', price: '42000.5', amount: '0.25', timestamp: T0, id: 42, takerOrMaker: 'taker' }, rawTradeNext = { ...rawTrade, side: 'sell', price: '42100', timestamp: T0 + 100, id: '43', takerOrMaker: 'maker' }
 type Step = { type: 'batch'; raws: readonly unknown[] } | { type: 'error'; error: unknown } | { type: 'pending' }
 interface FakeExchange extends HyperliquidAccountFillsExchange, LighterAccountFillsExchange {}
 function fakeExchange(steps: readonly Step[] = []) {
@@ -34,6 +34,7 @@ async function metadataAndNormalisationCheck(): Promise<void> {
     try { simple.subscribeTrades('BTC', { onTrade() {} }) } catch { rejected += 1 }; try { simple.subscribeAccountFills('ETH', ADDRESS, { onAccountFill() {} }) } catch { rejected += 1 }; try { simple.subscribeAccountFills('BTC', `0x${'1'.repeat(64)}`, { onAccountFill() {} }) } catch (error) { rejected += 1; addressError = messageOf(error) }
     equal(rejected, 3, `${venue.name} rejects unsupported trades/instrument and non-public wallet secrets synchronously`); check(addressError.includes('read-only public addresses only'), `${venue.name} invalid address error states the read-only public-address rule`)
     same(venue.normalise(rawTrade, ADDRESS), expected(venue.name), `${venue.name} CCXT trade maps to Account Fills with public address`); same(venue.normalise(rawTradeNext, ADDRESS), expected(venue.name, { timestamp: T0 + 100, price: 42_100, side: 'sell', tradeId: '43' }), `${venue.name} numeric strings and string ids normalise`)
+    same(venue.normalise({ ...rawTrade, takerOrMaker: 'maker' }, ADDRESS), expected(venue.name), `${venue.name} maker buy preserves the tracked account buy side`); same(venue.normalise({ ...rawTradeNext, takerOrMaker: 'taker' }, ADDRESS), expected(venue.name, { timestamp: T0 + 100, price: 42_100, side: 'sell', tradeId: '43' }), `${venue.name} taker sell preserves the tracked account sell side`)
     for (const bad of malformed) equal(venue.normalise(bad, ADDRESS), null, `${venue.name} drops malformed or undeclared fills`)
   }
 }
@@ -43,7 +44,7 @@ async function streamCheck(): Promise<void> {
     const connector = venue.create({ createExchange: (address) => { seen.push(address); return Promise.resolve(fake.client) }, reconnectDelayMs: () => 0 })
     const subscription = connector.subscribeAccountFills('BTC', ` ${ADDRESS} `, { onAccountFill(fill) { delivered.push(fill); if (delivered.length === 2) gotBoth.resolve() } })
     await gotBoth.promise
-    equal(seen[0], ADDRESS, `${venue.name} forwards the trimmed tracked public address to the lazy CCXT client`); same(delivered, [expected(venue.name), expected(venue.name, { timestamp: T0 + 100, price: 42_100, side: 'sell', tradeId: '43' })], `${venue.name} validates, normalises and delivers fills in arrival order`)
+    equal(seen[0], ADDRESS, `${venue.name} forwards the trimmed tracked public address to the lazy CCXT client`); same(delivered, [expected(venue.name), expected(venue.name, { timestamp: T0 + 100, price: 42_100, side: 'sell', tradeId: '43' })], `${venue.name} validates, normalises and delivers taker buy and maker sell fills in arrival order`)
     subscription.unsubscribe(); subscription.unsubscribe(); await tick()
     equal(`${fake.unwatchCalls}/${fake.closeCalls}`, '1/1', `${venue.name} idempotent unsubscribe sends one unWatchMyTrades and closes the client`); equal(delivered.length, 2, `${venue.name} ignores late fills after unsubscribe`)
   }

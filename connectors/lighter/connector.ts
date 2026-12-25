@@ -17,7 +17,7 @@ export interface LighterAccountFillsExchange { watchMyTrades(symbol?: string, si
 export interface LighterConnectorOptions { /** Test seam: CCXT client factory per tracked public address. */ createExchange?: (address: string) => Promise<LighterAccountFillsExchange>; reconnectDelayMs?: (attempt: number) => number }
 const defaultReconnectDelayMs = (attempt: number): number => Math.min(30_000, 1000 * 2 ** Math.min(attempt, 5))
 const positiveNumber = (value: unknown): number | null => { if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? value : null; if (typeof value !== 'string' || value.trim() === '') return null; const parsed = Number(value); return Number.isFinite(parsed) && parsed > 0 ? parsed : null }
-/** Maps one CCXT unified trade to Account Fills for the declared BTC market, dropping malformed values. */
+/** Maps one CCXT unified trade to Account Fills for the declared BTC market, dropping malformed values; side preserves the tracked account's execution/order side for maker and taker fills (CCXT trade.side) without inversion. */
 export function normaliseLighterAccountFill(raw: unknown, address: string): AccountFill | null {
   if (typeof raw !== 'object' || raw === null) return null
   const trade = raw as Record<string, unknown>, symbol = trade.symbol, timestamp = trade.timestamp, side = trade.side, rawId = trade.id, price = positiveNumber(trade.price), quantity = positiveNumber(trade.amount)

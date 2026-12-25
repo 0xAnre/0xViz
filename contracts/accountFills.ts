@@ -4,7 +4,7 @@
  * Units: timestamps UTC ms; price quote currency per base unit; quantity base units.
  */
 import type { Connector } from './connector.ts'
-/** Aggressor side of an executed fill: the taker's direction. */
+/** Side of an executed fill from the tracked account's perspective: the tracked account's execution/order side (maker fills keep the account's resting side). */
 export type AccountFillSide = 'buy' | 'sell'
 /** One normalised executed trade for a tracked public wallet address. */ export interface AccountFill {
   /** Execution time, ms since Unix epoch (UTC). */ timestamp: number
@@ -13,7 +13,7 @@ export type AccountFillSide = 'buy' | 'sell'
   /** Instrument symbol, e.g. 'BTC'. */ symbol: string
   /** Execution price in quote currency per base unit. */ price: number
   /** Executed base quantity. */ quantity: number
-  /** Aggressor side: the taker's direction. */ side: AccountFillSide
+  /** Tracked account's execution/order side (buy/sell of the tracked account), independent of taker/maker role. */ side: AccountFillSide
   /** Venue trade identifier; kept as a string to avoid integer precision loss. */ tradeId: string
 }
 /** Declared Account Fills instrument for both supported venues. */ export const ACCOUNT_FILLS_INSTRUMENT = 'BTC'
