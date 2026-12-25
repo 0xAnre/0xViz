@@ -35,7 +35,7 @@ export function reorderAnalysisLayer(instanceId: string, layerId: string, direct
 export function setActiveDrawingTool(instanceId: string, toolId: string): void { updateAnalysis(instanceId, (state) => ({ ...state, activeDrawingToolId: toolId })) }
 export function addAnalysisDrawing(instanceId: string, drawing: Drawing): void { updateAnalysis(instanceId, (state) => ({ ...state, drawings: [...state.drawings, drawing] })) }
 export function selectAnalysisDrawing(instanceId: string, selection: DrawingSelection | undefined): void { updateAnalysis(instanceId, (state) => ({ ...state, selection })) }
-export interface AnalysisColors { readonly series: readonly string[]; readonly paneSeparator: string; readonly paneSeparatorHover: string }
+export interface AnalysisColors { readonly series: readonly string[]; readonly paneSeparator: string; readonly paneSeparatorHover: string; readonly lineWidth?: number }
 export interface ChartPaneSnapshot { readonly id: string; readonly index: number; readonly height: number }
 export interface ChartDrawingHost {
   toPoint(x: number, y: number): DrawingPoint | undefined; toPixel(point: DrawingPoint): { x: number; y: number } | undefined
@@ -46,20 +46,21 @@ export interface ChartAnalysisHost {
   applyLayers(layers: readonly ChartLayerSeries[]): void; applyColors(colors: AnalysisColors): void; setPaneHeight(layerId: string, height: number): void
   panes(): readonly ChartPaneSnapshot[]; readonly drawing: ChartDrawingHost; dispose(): void
 }
-const DEFAULT_COLORS: AnalysisColors = { series: ['#d4d4d8', '#a1a1aa', '#71717a', '#52525b', '#3f3f46'], paneSeparator: 'rgba(161, 161, 170, 0.35)', paneSeparatorHover: 'rgba(212, 212, 216, 0.2)' }
+const DEFAULT_COLORS: AnalysisColors = { series: ['#d4d4d8', '#a1a1aa', '#71717a', '#52525b', '#3f3f46'], paneSeparator: 'rgba(161, 161, 170, 0.35)', paneSeparatorHover: 'rgba(212, 212, 216, 0.2)', lineWidth: 2 }
 export function createChartAnalysisHost(options: { chart: IChartApi; priceSeries: ISeriesApi<'Candlestick'>; lwc: LightweightChartsModule }): ChartAnalysisHost {
   const { chart, priceSeries, lwc } = options
   const layerPanes = new Map<string, IPaneApi<Time>>()
   const entries = new Map<string, { api: ISeriesApi<SeriesType>; kind: AnalysisSeriesDescriptor['kind']; colorIndex: number }>()
   let colors = DEFAULT_COLORS, colorSequence = 0
+  const lineWidth = (): 1 | 2 | 3 | 4 => { const width = Math.round(colors.lineWidth ?? 2); return (width >= 1 && width <= 4 ? width : 2) as 1 | 2 | 3 | 4 }
   const seriesColor = (index: number): string => colors.series[index % colors.series.length] ?? '#d4d4d8'
   const seriesKey = (layerId: string, key: string): string => `${layerId}:${key}`
   const seriesOptions = (kind: AnalysisSeriesDescriptor['kind'], color: string) => kind === 'area' ? { lineColor: color, topColor: color, bottomColor: color } : { color }
   const createApi = (kind: AnalysisSeriesDescriptor['kind'], color: string, pane: IPaneApi<Time> | undefined): ISeriesApi<SeriesType> => {
     const paneIndex = priceSeries.getPane().paneIndex()
-    if (kind === 'area') { const opts = { ...seriesOptions('area', color), lineWidth: 2 as const }; return (pane ? pane.addSeries(lwc.AreaSeries, opts) : chart.addSeries(lwc.AreaSeries, opts, paneIndex)) as ISeriesApi<SeriesType> }
+    if (kind === 'area') { const opts = { ...seriesOptions('area', color), lineWidth: lineWidth() }; return (pane ? pane.addSeries(lwc.AreaSeries, opts) : chart.addSeries(lwc.AreaSeries, opts, paneIndex)) as ISeriesApi<SeriesType> }
     if (kind === 'histogram') return (pane ? pane.addSeries(lwc.HistogramSeries, { color }) : chart.addSeries(lwc.HistogramSeries, { color }, paneIndex)) as ISeriesApi<SeriesType>
-    const opts = { color, lineWidth: 2 as const }
+    const opts = { color, lineWidth: lineWidth() }
     return (pane ? pane.addSeries(lwc.LineSeries, opts) : chart.addSeries(lwc.LineSeries, opts, paneIndex)) as ISeriesApi<SeriesType>
   }
   const applyLayers = (layers: readonly ChartLayerSeries[]) => {
@@ -83,7 +84,15 @@ export function createChartAnalysisHost(options: { chart: IChartApi; priceSeries
     orderedPaneSlots(layers).map((slot) => slot.price ? pricePane : layerPanes.get(slot.id)).filter((pane): pane is IPaneApi<Time> => Boolean(pane))
       .forEach((pane, target) => { if (pane.paneIndex() !== target) pane.moveTo(target) })
   }
-  const applyColors = (nextColors: AnalysisColors) => { colors = nextColors; for (const entry of entries.values()) entry.api.applyOptions(seriesOptions(entry.kind, seriesColor(entry.colorIndex)) as never) }
+  const applyColors = (nextColors: AnalysisColors) => {
+    colors = nextColors
+    for (const entry of entries.values()) {
+      const options = entry.kind === 'histogram'
+        ? seriesOptions(entry.kind, seriesColor(entry.colorIndex))
+        : { ...seriesOptions(entry.kind, seriesColor(entry.colorIndex)), lineWidth: lineWidth() }
+      entry.api.applyOptions(options as never)
+    }
+  }
   const clickListeners = new Set<(point: DrawingPoint) => void>()
   let activeTool: DrawingTool | undefined, onCreated: ((drawing: Drawing) => void) | undefined
   let anchors: readonly DrawingPoint[] = [], drawingSequence = 0

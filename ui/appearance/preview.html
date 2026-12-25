@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en" data-theme="neutral" class="dark" style="color-scheme: dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:," />
+    <title>0xViz appearance preview harness</title>
+    <script>
+      window.__vizPreviewErrors = [];
+      addEventListener('error', (event) => window.__vizPreviewErrors.push(String(event.message || event.error || 'error')));
+      addEventListener('unhandledrejection', (event) => window.__vizPreviewErrors.push(String(event.reason || 'unhandledrejection')));
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <!-- Non-shipped local preview only (Vite dev URL /ui/appearance/preview.html); never imported by app/. -->
+    <script type="module">
+      import { createElement as h, useEffect } from 'react'
+      import { createRoot } from 'react-dom/client'
+      import '/app/app.css'
+      import App from '/app/App.tsx'
+      import { AppearanceControls } from '/ui/appearance/AppearanceControls.tsx'
+      import { appearanceController } from '/ui/appearance/appearanceController.ts'
+      import { applyWorkspaceAppearance, readWorkspaceAppearance } from '/workspace/appearance/index.ts'
+      import { loadWorkspaceConfig, saveWorkspaceConfig } from '/workspace/core/index.ts'
+      import { LAYOUT_STORAGE_KEY, serializeLayout } from '/workspace/layoutStorage.ts'
+      const storage = window.localStorage
+      if (!storage.getItem(LAYOUT_STORAGE_KEY)) storage.setItem(LAYOUT_STORAGE_KEY, serializeLayout({ containers: [{ id: 'container-1', title: 'Candlestick Chart', x: 0, y: 0, w: 12, h: 18 }], stackOrder: ['container-1'] }))
+      let config = loadWorkspaceConfig(storage)
+      const active = () => config.workspaces.find((workspace) => workspace.id === config.activeWorkspaceId) ?? config.workspaces[0]
+      appearanceController.setState(readWorkspaceAppearance(active()))
+      appearanceController.subscribe(() => {
+        const updated = applyWorkspaceAppearance(active(), appearanceController.getState())
+        config = { ...config, workspaces: config.workspaces.map((workspace) => workspace.id === updated.id ? updated : workspace) }
+        saveWorkspaceConfig(config, storage)
+        document.documentElement.dataset.previewPersisted = 'true'
+      })
+      function Preview() {
+        useEffect(() => { document.documentElement.dataset.previewReady = 'true' }, [])
+        return h('div', null, h(App), h('aside', { 'data-appearance-preview': '', className: 'fixed right-2 top-14 z-50 max-h-[calc(100vh-4rem)] w-80 overflow-auto rounded-lg shadow-2xl' },
+          h(AppearanceControls, { tools: [{ id: 'candlestick-chart', label: 'Candlestick Chart' }], widgets: [{ id: 'container-1', label: 'Candlestick Chart' }], controller: appearanceController })))
+      }
+      createRoot(document.getElementById('root')).render(h(Preview))
+    </script>
+  </body>
+</html>

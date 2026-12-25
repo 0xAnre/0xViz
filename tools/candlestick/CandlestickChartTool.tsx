@@ -9,9 +9,10 @@ import { CHART_ANALYSIS_MODULES } from '../chart/analysisModules.ts'
 import { analysisMenuOptions, indicatorDefaultSettings, type ChartLayerSeries } from '../chart/chartHost.ts'
 import { addAnalysisDrawing, attachAnalysisLayer, chartAnalysisState, createChartAnalysisHost, installChartTestHarness, registerDrawingHost, registerPaneReader, removeAnalysisLayer, reorderAnalysisLayer, setActiveDrawingTool, setAnalysisLayerVisible, useChartAnalysis, type ChartAnalysisHost } from '../chart/analysisHost.ts'
 import {
-  EMPTY_SELECTION, applySelection, chartColors, compatibleConnectors, instrumentLabel, instrumentsFor,
-  menuAvailability, selectionRequest, toChartCandles, type ChartColors, type ChartSelection, type SelectionField,
+  CANDLESTICK_CHART_ID, EMPTY_SELECTION, applySelection, chartColors, compatibleConnectors, instrumentLabel, instrumentsFor,
+  menuAvailability, selectionRequest, toChartCandles, type ChartAppearanceOverrides, type ChartColors, type ChartSelection, type SelectionField,
 } from './chartModel.ts'
+import { useResolvedAppearance } from '../../ui/appearance/appearanceController.ts'
 
 type LightweightChartsModule = typeof import('lightweight-charts')
 type ChartStatus = 'empty' | 'loading' | 'live' | 'error'
@@ -85,12 +86,12 @@ export function CandlestickChartHeader({ instanceId }: ToolViewProps) {
   )
 }
 
-function readChartColors(): ChartColors {
+function readChartColors(overrides: ChartAppearanceOverrides = {}): ChartColors {
   const style = getComputedStyle(document.documentElement)
   const token = (name: string) => style.getPropertyValue(name)
   return chartColors({
     background: token('--chart-background'), foreground: token('--foreground'), mutedForeground: token('--muted-foreground'), up: token('--up'), down: token('--down'),
-    series: [1, 2, 3, 4, 5].map((index) => token(`--chart-${index}`)),
+    series: [1, 2, 3, 4, 5].map((index) => token(`--chart-${index}`)), overrides,
   })
 }
 
@@ -129,6 +130,10 @@ export function CandlestickChartBody({ instanceId }: ToolViewProps) {
   const [ready, setReady] = useState(false)
   const [status, setStatus] = useState<ChartStatus>('empty')
   const [message, setMessage] = useState('')
+  const appearance = useResolvedAppearance({ toolId: CANDLESTICK_CHART_ID, widgetId: instanceId })
+  const appearanceRef = useRef(appearance)
+  const applyAppearanceRef = useRef<(() => void) | null>(null)
+  appearanceRef.current = appearance
 
   useEffect(() => {
     const host = hostRef.current
@@ -137,9 +142,9 @@ export function CandlestickChartBody({ instanceId }: ToolViewProps) {
     let disposed = false
     let observer: MutationObserver | null = null
     let analysisHost: ChartAnalysisHost | null = null, unregisterPanes: (() => void) | null = null, unregisterDrawing: (() => void) | null = null
-    const publish = (colors: ChartColors) => Object.assign((host as HTMLElement).dataset, { chartBackground: colors.background, chartUp: colors.up, chartDown: colors.down, chartLabel: colors.labelText, chartCrosshair: colors.crosshair, chartSeries: colors.series.join('|'), chartPaneSeparator: colors.paneSeparator, chartPaneSeparatorHover: colors.paneSeparatorHover })
+    const publish = (colors: ChartColors) => Object.assign((host as HTMLElement).dataset, { chartBackground: colors.background, chartUp: colors.up, chartDown: colors.down, chartLabel: colors.labelText, chartCrosshair: colors.crosshair, chartSeries: colors.series.join('|'), chartLineWidth: String(colors.lineWidth), chartPaneSeparator: colors.paneSeparator, chartPaneSeparatorHover: colors.paneSeparatorHover })
     const applyTheme = (chart: IChartApi, series: ISeriesApi<'Candlestick'>, mod: LightweightChartsModule) => {
-      const colors = readChartColors()
+      const colors = readChartColors(appearanceRef.current)
       publish(colors)
       chart.applyOptions(chromeOptions(mod, colors))
       series.applyOptions(candleOptions(colors))
@@ -147,7 +152,7 @@ export function CandlestickChartBody({ instanceId }: ToolViewProps) {
     }
     void import('lightweight-charts').then((mod) => {
       if (disposed) return
-      const colors = readChartColors()
+      const colors = readChartColors(appearanceRef.current)
       publish(colors)
       const chart = mod.createChart(host, { ...chromeOptions(mod, colors), width: Math.max(1, host.clientWidth), height: Math.max(1, host.clientHeight) })
       const series = chart.addSeries(mod.CandlestickSeries, candleOptions(colors))
@@ -157,6 +162,7 @@ export function CandlestickChartBody({ instanceId }: ToolViewProps) {
       analysisHost.applyColors(colors)
       analysisHost.applyLayers(chartAnalysisState(instanceId).layers)
       analysisHostRef.current = analysisHost
+      applyAppearanceRef.current = () => applyTheme(chart, series, mod)
       unregisterPanes = registerPaneReader(instanceId, () => analysisHost?.panes() ?? [])
       unregisterDrawing = registerDrawingHost(instanceId, analysisHost.drawing)
       setReady(true)
@@ -172,6 +178,7 @@ export function CandlestickChartBody({ instanceId }: ToolViewProps) {
       observer?.disconnect()
       unregisterPanes?.()
       unregisterDrawing?.()
+      applyAppearanceRef.current = null
       analysisHost?.dispose()
       analysisHostRef.current = null
       chartRef.current?.remove()
@@ -180,6 +187,10 @@ export function CandlestickChartBody({ instanceId }: ToolViewProps) {
       setReady(false)
     }
   }, [instanceId])
+
+  useEffect(() => {
+    if (ready) applyAppearanceRef.current?.()
+  }, [appearance.theme, appearance.candleUpColor, appearance.candleDownColor, appearance.indicatorColor, appearance.indicatorLineWidth, ready])
 
   useEffect(() => {
     analysisHostRef.current?.applyLayers(analysis.layers)
