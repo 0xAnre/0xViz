@@ -1,6 +1,8 @@
 import { XIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
+import type { Tool } from '@/contracts/index.ts'
 import { CandlestickChartTool } from '@/tools/candlestick/CandlestickChartTool'
+import { KpiCardTool } from '@/tools/kpi-card/KpiCardTool'
 import { CompatibilityWarning } from '@/ui/compatibility'
 import { devPreviewRequirements } from '@/ui/compatibility/devPreview'
 import { validateCompatibility, type ModuleRequirement } from '@/workspace/validation/validator'
@@ -9,6 +11,8 @@ import { validateCompatibility, type ModuleRequirement } from '@/workspace/valid
 export const CONTAINER_DRAG_HANDLE_CLASS = 'container-drag-handle'
 /** Selector RGL cancels drags on: the close action must not start a drag. */
 export const CONTAINER_CLOSE_CLASS = 'container-close'
+/** Tools hosted by Container; Canvas's manual Tool choice creates a Container titled with the Tool's display name. */
+export const HOSTED_TOOLS: readonly Tool[] = [KpiCardTool, CandlestickChartTool]
 
 export interface ContainerProps {
   id: string
@@ -31,7 +35,7 @@ export function Container({ id, title, onClose, onInteract, requirements, childr
     : undefined
   const effectiveRequirements = requirements ?? previewRequirements
   const report = effectiveRequirements?.length ? validateCompatibility({ modules: effectiveRequirements }) : null
-  const tool = title === CandlestickChartTool.identity.displayName || title === CandlestickChartTool.identity.id ? CandlestickChartTool : undefined
+  const tool = HOSTED_TOOLS.find((candidate) => title === candidate.identity.displayName || title === candidate.identity.id)
   const ToolHeader = tool?.header, ToolBody = tool?.body
 
   return (

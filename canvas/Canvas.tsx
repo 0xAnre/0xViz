@@ -15,6 +15,7 @@ import {
   CONTAINER_CLOSE_CLASS,
   CONTAINER_DRAG_HANDLE_CLASS,
   Container,
+  HOSTED_TOOLS,
 } from '@/container/Container'
 import { createContainerIdentity } from '@/container/identity'
 import type { StoredLayout } from '@/workspace/layoutStorage'
@@ -33,6 +34,8 @@ const RESIZE_CONFIG = { enabled: true, handles: RESIZE_HANDLES }
 
 const DEFAULT_SIZE = { w: 12, h: 18, minW: 4, minH: 4 } as const
 const POSITIONS_PER_ROW = 3
+const BUILDER_SELECT_CLASS = 'h-5 max-w-[8.5rem] min-w-0 rounded-sm border border-border bg-popover px-1 text-[0.65rem] text-popover-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring'
+const BUILDER_ADD_CLASS = 'inline-flex items-center gap-1 rounded-md bg-secondary px-2 py-0.5 text-[0.65rem] font-medium text-secondary-foreground ring-1 ring-border hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring'
 
 interface ContainerEntry extends LayoutContainer {
   title: string
@@ -84,6 +87,8 @@ export function CanvasScreen({ layout, active = true, onLayoutChange }: { layout
   const [initialCanvas] = useState<CanvasState>(() => fromStoredLayout(layout))
   const [containers, setContainers] = useState<ContainerEntry[]>(initialCanvas.containers)
   const [stackOrder, setStackOrder] = useState<string[]>(initialCanvas.stackOrder)
+  // Manual Tool choice; the Tool's display name is the persisted Container title, reusing existing Container hosting.
+  const [toolTitle, setToolTitle] = useState(HOSTED_TOOLS[0].identity.displayName)
   // State and refs change together so handlers and the test harness read current
   // values immediately, before the next render commits.
   const containersRef = useRef(containers)
@@ -180,38 +185,49 @@ export function CanvasScreen({ layout, active = true, onLayoutChange }: { layout
   const layouts = useMemo(() => responsiveLayouts(containers), [containers])
 
   return (
-    <div ref={containerRef} className="h-full w-full">
-      {mounted && width > 0 && (
-        <ResponsiveGridLayout
-          width={width}
-          breakpoints={BREAKPOINTS}
-          cols={COLS}
-          layouts={layouts}
-          rowHeight={ROW_HEIGHT}
-          margin={MARGIN}
-          compactor={COMPACTOR}
-          dragConfig={DRAG_CONFIG}
-          resizeConfig={RESIZE_CONFIG}
-          onLayoutChange={handleLayoutChange}
-          onDragStart={handleInteractionStart}
-          onResizeStart={handleInteractionStart}
-        >
-          {containers.map(({ id, title }) => (
-            <div
-              key={id}
-              className="h-full"
-              style={{ zIndex: stackIndex(stackOrder, id) }}
-            >
-              <Container
-                id={id}
-                title={title}
-                onClose={removeContainer}
-                onInteract={bringToFront}
-              />
-            </div>
-          ))}
-        </ResponsiveGridLayout>
-      )}
+    <div className="flex h-full min-h-0 w-full flex-col">
+      <div data-widget-builder="" className="flex shrink-0 items-center gap-1.5 px-1 pb-1 text-[0.65rem] text-muted-foreground">
+        <label className="inline-flex items-center gap-1">
+          Tool
+          <select aria-label="Tool" data-widget-tool="" className={BUILDER_SELECT_CLASS} value={toolTitle} onChange={(event) => setToolTitle(event.target.value)}>
+            {HOSTED_TOOLS.map((tool) => <option key={tool.identity.id} value={tool.identity.displayName}>{tool.identity.displayName}</option>)}
+          </select>
+        </label>
+        <button type="button" data-create-widget="" className={BUILDER_ADD_CLASS} onClick={() => createContainer(toolTitle)}>Add Container</button>
+      </div>
+      <div ref={containerRef} className="min-h-0 w-full flex-1">
+        {mounted && width > 0 && (
+          <ResponsiveGridLayout
+            width={width}
+            breakpoints={BREAKPOINTS}
+            cols={COLS}
+            layouts={layouts}
+            rowHeight={ROW_HEIGHT}
+            margin={MARGIN}
+            compactor={COMPACTOR}
+            dragConfig={DRAG_CONFIG}
+            resizeConfig={RESIZE_CONFIG}
+            onLayoutChange={handleLayoutChange}
+            onDragStart={handleInteractionStart}
+            onResizeStart={handleInteractionStart}
+          >
+            {containers.map(({ id, title }) => (
+              <div
+                key={id}
+                className="h-full"
+                style={{ zIndex: stackIndex(stackOrder, id) }}
+              >
+                <Container
+                  id={id}
+                  title={title}
+                  onClose={removeContainer}
+                  onInteract={bringToFront}
+                />
+              </div>
+            ))}
+          </ResponsiveGridLayout>
+        )}
+      </div>
     </div>
   )
 }
