@@ -11,6 +11,7 @@ type PickerProps = { controller?: Controller; storage?: StorageLike | null; onCh
 let checks = 0; function check(condition: unknown, message: string): asserts condition { if (!condition) throw new Error(`FAIL: ${message}`); checks += 1 }
 const equal = (actual: unknown, expected: unknown, message: string): void => check(actual === expected, `${message} (expected ${String(expected)}, got ${String(actual)})`), same = (actual: unknown, expected: unknown, message: string): void => equal(JSON.stringify(actual), JSON.stringify(expected), message)
 const ADDRESS = '0x000000000000000000000000000000000000dEaD', SECRET = 'secret-fixture-123', PRIVATE_KEY = `0x${'1'.repeat(64)}`, UPPER_KEY = `0X${'aB'.repeat(32)}`, PHRASE = 'abandon ability able about above absent absorb abstract absurd abuse access accident', PHRASE24 = Array(24).fill('abandon').join(' ')
+const INTL_PHRASES = ['çığ ölçü şölen güneş ışık üzüm ördek çay gibi şarkı güzel öğle', 'あか あお あさ あき あね あめ あら あれ いえ いか いき いけ', '的 一 是 了 我 不 人 在 有 他 这 个 上 们 来 到 时 大 地 为 子 中 你 说', Array(24).fill('가나다').join('\u3000'), 'كتاب قلم بيت شمس قمر نهر جبل بحر ورد نار ماء هواء']
 class MemoryStorage implements StorageLike { readonly values = new Map<string, string>(); getItem(key: string): string | null { return this.values.get(key) ?? null }; setItem(key: string, value: string): void { this.values.set(key, value) } }
 class FailingClearStorage extends MemoryStorage { failClear = false; setItem(key: string, value: string): void { if (this.failClear && value === '') throw new Error('clear blocked'); super.setItem(key, value) } }
 const blocked: StorageLike = { getItem(): string | null { throw new Error('read blocked') }, setItem(): void { throw new Error('write blocked') } }
@@ -40,7 +41,7 @@ try {
   equal(venueLabel('hyperliquid') + '/' + venueLabel('lighter'), 'Hyperliquid/Lighter', 'venue labels are human readable')
   same(validate(`  ${ADDRESS}  `), { ok: true, code: 'valid', address: ADDRESS, message: 'Valid public wallet address.' }, 'public address is trimmed and validated with the shared rule')
   check(['', '   ', undefined, 42].every((value) => validate(value).code === 'empty' && !validate(value).ok), 'empty and non-string input ask for a public wallet address')
-  for (const bad of ['0x1234', `0x${'g'.repeat(40)}`, '1'.repeat(40), `${ADDRESS}0`, '0x0000 0000']) {
+  for (const bad of ['0x1234', `0x${'g'.repeat(40)}`, '1'.repeat(40), `${ADDRESS}0`, '0x0000 0000', 'https://example.com/address/0x1234', 'abandon ability able about above absent absorb abstract absurd abuse access']) {
     const result = validate(bad)
     check(!result.ok && result.code === 'invalid' && result.message.includes('0x followed by 40 hexadecimal characters') && !result.message.includes(bad), `malformed address is rejected without echo: ${bad}`)
   }
@@ -52,9 +53,9 @@ try {
     const result = validate(credential)
     check(!result.ok && result.code === 'credential' && result.message.includes('Credentials are rejected') && !result.message.includes(SECRET) && !result.message.includes('hunter2'), 'credentials are rejected without leaking the value')
   }
-  for (const phrase of [PHRASE, PHRASE24]) {
+  for (const phrase of [PHRASE, PHRASE24, ...INTL_PHRASES]) {
     const mnemonic = validate(phrase)
-    check(!mnemonic.ok && mnemonic.code === 'credential' && mnemonic.message.includes('Credentials are rejected') && !mnemonic.message.includes('abandon'), 'bare 12/24-word recovery phrases are rejected as credential secrets without echo')
+    check(!mnemonic.ok && mnemonic.code === 'credential' && mnemonic.message.includes('Credentials are rejected') && !mnemonic.message.includes(phrase) && !mnemonic.message.includes(phrase.split(/\s+/)[0]), 'bare 12/24-word recovery phrases in any script are rejected as credential secrets without echo')
   }
   // Save, trim, persist, reload, venue switching and clear through workspace/wallets.
   const memory = new MemoryStorage(), events: (Selection | null)[] = []
@@ -111,13 +112,13 @@ try {
   const secretController = createController({ storage: secretMemory, onChange: (selection) => secretEvents.push(selection) })
   secretController.setAddress(ADDRESS); secretController.save()
   const storedBefore = secretMemory.getItem(KEY)
-  for (const [secret, code] of [[PRIVATE_KEY, 'private-key'], [UPPER_KEY, 'private-key'], [`apiKey=${SECRET}`, 'credential'], [PHRASE, 'credential'], [PHRASE24, 'credential']] as const) {
+  for (const [secret, code] of [[PRIVATE_KEY, 'private-key'], [UPPER_KEY, 'private-key'], [`apiKey=${SECRET}`, 'credential'], [PHRASE, 'credential'], [PHRASE24, 'credential'], ...INTL_PHRASES.map((phrase) => [phrase, 'credential'] as const)] as const) {
     secretController.setAddress(secret)
     result = secretController.save()
     const state = secretController.getState()
     check(!result.ok && state.validation?.code === code && state.status.kind === 'error' && state.addressInput === '', `rejected ${code} input is discarded from the field`)
     check(state.selection?.address === ADDRESS && secretMemory.getItem(KEY) === storedBefore, `rejected ${code} input leaves the saved selection and stored envelope unchanged`)
-    check(!JSON.stringify(state).includes(secret) && !JSON.stringify(state).includes(SECRET) && !JSON.stringify(state).includes('1'.repeat(40)) && !secretMemory.getItem(KEY)?.includes(SECRET) && !JSON.stringify(state).includes('abandon'), `rejected ${code} input is never echoed in state, status or storage`)
+    check(!JSON.stringify(state).includes(secret) && !JSON.stringify(state).includes(SECRET) && !JSON.stringify(state).includes('1'.repeat(40)) && !secretMemory.getItem(KEY)?.includes(SECRET) && !secretMemory.getItem(KEY)?.includes(secret.split(/\s+/)[0]) && !JSON.stringify(state).includes(secret.split(/\s+/)[0]) && !result.message.includes(secret), `rejected ${code} input is never echoed in state, status or storage`)
     equal(secretEvents.length, 1, `rejected ${code} input does not invoke the selection callback`)
   }
   secretController.setAddress('0x1234')
@@ -174,9 +175,11 @@ try {
   const rejectedHtml = render({ controller: rejected })
   check(!rejectedHtml.includes(PRIVATE_KEY) && !rejectedHtml.includes('1'.repeat(40)) && inputTag(rejectedHtml, 'data-wallet-address=""').includes('value=""'), 'rejected private key is discarded and never rendered')
   check(rejectedHtml.includes('data-wallet-validation="private-key"') && rejectedHtml.includes('role="alert"') && rejectedHtml.includes('Private keys are rejected') && rejectedHtml.includes('data-wallet-status="error"'), 'rejected private key renders an alert without echoing the value')
-  const phraseController = createController({ storage: new MemoryStorage() }); phraseController.setAddress(PHRASE24); phraseController.save()
-  const phraseHtml = render({ controller: phraseController })
-  check(!phraseHtml.includes('abandon') && !phraseHtml.includes(PHRASE24) && inputTag(phraseHtml, 'data-wallet-address=""').includes('value=""') && phraseHtml.includes('data-wallet-validation="credential"') && phraseHtml.includes('role="alert"') && phraseHtml.includes('data-wallet-status="error"') && !phraseHtml.includes('data-wallet-saved="true"'), 'rejected bare recovery phrase is cleared and never rendered')
+  for (const phrase of [PHRASE, PHRASE24, ...INTL_PHRASES]) {
+    const phraseController = createController({ storage: new MemoryStorage() }); phraseController.setAddress(phrase); phraseController.save()
+    const phraseHtml = render({ controller: phraseController })
+    check(!phraseHtml.includes(phrase) && !phraseHtml.includes(phrase.split(/\s+/)[0]) && inputTag(phraseHtml, 'data-wallet-address=""').includes('value=""') && phraseHtml.includes('data-wallet-validation="credential"') && phraseHtml.includes('role="alert"') && phraseHtml.includes('data-wallet-status="error"') && !phraseHtml.includes('data-wallet-saved="true"'), 'rejected bare recovery phrase is cleared and never rendered')
+  }
   const upperController = createController({ storage: new MemoryStorage() }); upperController.setAddress(UPPER_KEY); upperController.save()
   const upperHtml = render({ controller: upperController })
   check(!upperHtml.includes('aB'.repeat(32)) && !upperHtml.includes(UPPER_KEY) && inputTag(upperHtml, 'data-wallet-address=""').includes('value=""') && upperHtml.includes('data-wallet-validation="private-key"') && upperHtml.includes('role="alert"') && upperHtml.includes('data-wallet-status="error"') && !upperHtml.includes('data-wallet-saved="true"'), 'case-insensitive 0X private key is cleared and never rendered')

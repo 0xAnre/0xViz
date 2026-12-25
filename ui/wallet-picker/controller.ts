@@ -12,15 +12,15 @@ export const walletVenueLabel = (venue: TrackedWalletVenue): string => WALLET_VE
 export type WalletValidationCode = 'valid' | 'empty' | 'invalid' | 'private-key' | 'credential'
 export interface WalletAddressValidation { readonly ok: boolean; readonly code: WalletValidationCode; readonly address?: string; readonly message: string }
 const PRIVATE_KEY_PATTERN = /^(0x|0X)?[0-9a-fA-F]{64}$/
-const CREDENTIAL_PATTERN = /(private[\s_-]?key|seed|mnemonic|secret|password|passphrase|api[\s_-]?key|apikey|bearer|token|[:=])/i
-const RECOVERY_PHRASE_PATTERN = /^(?:[a-z]+\s+){11,23}[a-z]+$/i
+const CREDENTIAL_PATTERN = /(private[\s_-]?key|seed|mnemonic|secret|password|passphrase|api[\s_-]?key|apikey|bearer|token|:(?!\/\/)|=)/i
+const WORD_TOKEN_PATTERN = /^[\p{L}\p{M}]+$/u, isRecoveryPhrase = (value: string): boolean => { const tokens = value.trim().split(/\p{White_Space}+/u); return tokens.length >= 12 && tokens.length <= 24 && tokens.every((token) => WORD_TOKEN_PATTERN.test(token)) }
 /** Trims and validates a public wallet address through the shared contracts/accountFills rule; messages never echo raw input. */
 export function validateWalletAddress(value: unknown): WalletAddressValidation {
   if (typeof value !== 'string' || value.trim() === '') return { ok: false, code: 'empty', message: 'Enter a read-only public wallet address.' }
   const trimmed = value.trim(), address = normalisePublicWalletAddress(trimmed)
   if (address !== null) return { ok: true, code: 'valid', address, message: 'Valid public wallet address.' }
   if (PRIVATE_KEY_PATTERN.test(trimmed)) return { ok: false, code: 'private-key', message: 'Private keys are rejected, along with other 64-hex secrets. Enter only a read-only public wallet address (0x + 40 hex).' }
-  if (RECOVERY_PHRASE_PATTERN.test(trimmed) || CREDENTIAL_PATTERN.test(trimmed)) return { ok: false, code: 'credential', message: 'Credentials are rejected. Enter only a read-only public wallet address; never paste a key, seed phrase or API secret.' }
+  if (isRecoveryPhrase(trimmed) || CREDENTIAL_PATTERN.test(trimmed)) return { ok: false, code: 'credential', message: 'Credentials are rejected. Enter only a read-only public wallet address; never paste a key, seed phrase or API secret.' }
   return { ok: false, code: 'invalid', message: 'Enter a valid public wallet address: 0x followed by 40 hexadecimal characters.' }
 }
 export type WalletPickerStatusKind = 'idle' | 'saved' | 'cleared' | 'error'
