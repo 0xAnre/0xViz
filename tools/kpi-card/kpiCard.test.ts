@@ -39,8 +39,13 @@ eq(kpiRequestKey(kpiSelectionRequest(complete)), kpiRequestKey(kpiSelectionReque
 check(kpiRequestKey(kpiSelectionRequest(complete)) !== kpiRequestKey(kpiSelectionRequest({ ...complete, connectorId: 'other' })), 'different Connector has a distinct stream key')
 eq(kpiRequestKey(undefined), '', 'missing request has an empty key')
 
-same(kpiConnectorOptions(moduleRegistry), [{ value: 'binance-usdm', label: 'Binance USD-M', disabled: false }], 'registry lists Binance USD-M as the compatible Connector')
+same(kpiConnectorOptions(moduleRegistry).map((option) => [option.value, option.label, option.disabled]), [
+  ['binance-usdm', 'Binance USD-M', false], ['hyperliquid', 'Hyperliquid', false], ['lighter', 'Lighter', false],
+  ['marketlens', 'MarketLens Hyperliquid L4', true], ['mdv', 'Market Data Vault', true], ['polymarket', 'Polymarket', true],
+], 'registry lists Binance USD-M, Hyperliquid and Lighter as compatible Trades Connectors and keeps extended-only Connectors disabled')
+check(kpiConnectorOptions(moduleRegistry).filter((option) => option.disabled).every((option) => option.reason?.includes('declares no available data') === true), 'disabled Connectors carry the registry compatibility reason')
 same(kpiInstrumentOptions(moduleRegistry, 'binance-usdm'), [{ value: 'BTCUSDT', label: 'BTCUSDT USD-M perpetual', disabled: false }], 'Binance USD-M lists BTCUSDT USD-M perpetual')
+same(kpiInstrumentOptions(moduleRegistry, 'hyperliquid'), [{ value: 'BTCUSDT', label: 'BTCUSDT USD-M perpetual', disabled: false }], 'Hyperliquid lists BTCUSDT USD-M perpetual for its base Trades capability')
 const dataTypes = kpiDataTypeOptions(moduleRegistry, 'binance-usdm', 'BTCUSDT')
 same(dataTypes.map((option) => [option.value, option.label, option.disabled]), [['trades', 'Trades', false], ['candles', 'Candles', true]], 'Trades is enabled and Candles is unavailable')
 check(dataTypes[1].reason?.includes('KPI Card does not support Candles') ?? false, 'unsupported Data type carries its reason')

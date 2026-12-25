@@ -4,7 +4,8 @@ import { listCatalog } from '../../ui/catalog/catalog.ts'
 import { SCREEN_COUNT } from '../core/model.ts'
 import { parseWorkspaceConfig, serializeWorkspaceConfig } from '../core/storage.ts'
 import { decodeShare, encodeShare } from '../sharing/share.ts'
-import { validatePresetCompatibility } from '../validation/preset.ts'
+import { createCatalogLookup, validatePresetCompatibility } from '../validation/preset.ts'
+import { validateCompatibility } from '../validation/validator.ts'
 import {
   BTC_CANDLESTICK_CHART_PRESET, BTC_LIQUIDATIONS_TABLE_PRESET, BTC_PRICE_CARD_PRESET, BTC_VWAP_WORKSPACE_PRESET, PREDEFINED_WIDGETS, PREDEFINED_WORKSPACES,
   buildWorkspaceFromPreset, getPredefinedWidget, getPredefinedWorkspace, listPredefinedWidgets, listPredefinedWorkspaces, listPresetDefinitions,
@@ -34,18 +35,50 @@ same([liq.toolId, liq.connectorId, liq.dataType, liq.instrument], ['liquidations
 const addition = widgetPresetAddition(BTC_PRICE_CARD_PRESET, 'container-9')
 eq(addition.container.id, 'container-9', 'add builder assigns container id'); eq(addition.widget.containerId, 'container-9', 'add builder links widget to container'); same(addition.widget.settings, price.settings, 'add builder preserves non-executable settings')
 check(price !== addition.widget && price.containerId === 'preset-btc-price-card' && presetAddition(BTC_PRICE_CARD_PRESET).kind === 'widget', 'add builder does not mutate preset and emits widget config')
-// Canonical #76 validator reuse: compatibility, missing-module and missing-capability behavior without duplicate rules.
-const priceReport = validatePreset(BTC_PRICE_CARD_PRESET), liqReport = validatePreset(BTC_LIQUIDATIONS_TABLE_PRESET), liqDirect = validatePresetCompatibility(presetValidationWidgets(BTC_LIQUIDATIONS_TABLE_PRESET), moduleRegistry), liqWidget = liqReport.widgets[0]?.report
+// Canonical #76 validator reuse: compatibility, missing-module and registered-capability behavior without duplicate rules.
+const priceReport = validatePreset(BTC_PRICE_CARD_PRESET), candleReport = validatePreset(BTC_CANDLESTICK_CHART_PRESET), liqReport = validatePreset(BTC_LIQUIDATIONS_TABLE_PRESET), liqDirect = validatePresetCompatibility(presetValidationWidgets(BTC_LIQUIDATIONS_TABLE_PRESET), moduleRegistry), liqWidget = liqReport.widgets[0]?.report
 check(priceReport.compatible && priceReport.widgets[0]?.report.compatible, 'BTC Price Card is compatible through #76')
 same(priceReport.widgets[0]?.report.results.map((r) => r.status), ['compatible', 'compatible'], 'BTC Price Card module statuses come from validator')
-same(validatePreset(BTC_CANDLESTICK_CHART_PRESET).widgets[0]?.report.results.map((r) => r.status), ['compatible', 'compatible'], 'BTC Candlestick Chart compatible statuses')
+same(candleReport.widgets[0]?.report.results.map((r) => r.status), ['compatible', 'compatible'], 'BTC Candlestick Chart compatible statuses')
+check(candleReport.compatible && candleReport.widgets[0]?.report.compatible, 'BTC Candlestick Chart is compatible through #76')
 same(liqReport, liqDirect, 'preset validation result equals direct canonical #76 validatePresetCompatibility call'); check(!liqReport.compatible, 'BTC Liquidations Table is incompatible')
-same(liqWidget?.results.map((r) => r.status), ['missing-module', 'missing-capability'], 'planned Tool and capability statuses from validator')
-check(liqWidget?.issues[0]?.reason.includes('not installed') === true && liqWidget?.issues[1]?.reason.includes('lacks required capabilities: liquidations:BTCUSDT') === true, 'validator supplies missing-module and capability reasons'); same(liqWidget?.issues.map((i) => i.moduleId), ['liquidations-table', 'binance-usdm'], 'issue order follows widget requirements')
-same(validatePresetAgainstCatalogEntries(BTC_PRICE_CARD_PRESET, listCatalog(moduleRegistry)), priceReport, 'catalog-facing wrapper equals registry validation')
+same(liqWidget?.results.map((r) => r.status), ['missing-module', 'compatible'], 'planned Tool remains missing while registered Binance liquidations capability resolves')
+check(liqWidget?.issues.length === 1 && liqWidget?.issues[0]?.moduleId === 'liquidations-table' && liqWidget?.issues[0]?.status === 'missing-module' && liqWidget?.issues[0]?.reason.includes('not installed') === true, 'validator reports only the unregistered Liquidations Table module'); check(liqWidget?.results[1]?.moduleId === 'binance-usdm' && liqWidget?.results[1]?.status === 'compatible', 'registered binance-usdm liquidations:BTCUSDT capability satisfies the connector requirement')
+const catalogEntries = listCatalog(moduleRegistry)
+const priceCatalogReport = validatePresetAgainstCatalogEntries(BTC_PRICE_CARD_PRESET, catalogEntries)
+same(priceCatalogReport, priceReport, 'catalog-facing wrapper equals registry validation for BTC Price Card')
+check(priceCatalogReport.compatible && priceCatalogReport.widgets.every((entry) => entry.report.compatible), 'BTC Price Card catalog validation is compatible')
+const candleCatalogReport = validatePresetAgainstCatalogEntries(BTC_CANDLESTICK_CHART_PRESET, catalogEntries)
+same(candleCatalogReport, candleReport, 'catalog-facing wrapper equals registry validation for BTC Candlestick Chart')
+same(candleCatalogReport.widgets[0]?.report.results.map((r) => r.status), ['compatible', 'compatible'], 'BTC Candlestick Chart catalog statuses match registry')
+const liqCatalogReport = validatePresetAgainstCatalogEntries(BTC_LIQUIDATIONS_TABLE_PRESET, catalogEntries)
+same(liqCatalogReport, liqReport, 'catalog-facing wrapper equals registry validation for BTC Liquidations Table')
+same(liqCatalogReport.widgets[0]?.report.results.map((r) => r.status), ['missing-module', 'compatible'], 'catalog validation keeps Liquidations Table missing-module only')
+check(liqCatalogReport.widgets[0]?.report.issues.length === 1 && liqCatalogReport.widgets[0]?.report.issues[0]?.moduleId === 'liquidations-table' && liqCatalogReport.widgets[0]?.report.issues[0]?.status === 'missing-module', 'catalog validation reports no missing-capability for registered Binance liquidations')
+check(liqCatalogReport.compatible === false, 'BTC Liquidations Table catalog validation stays incompatible while the Tool is unregistered')
+const catalogLookup = createCatalogLookup(catalogEntries)
+const binanceLookup = catalogLookup.get('binance-usdm'), binanceRegistry = moduleRegistry.get('binance-usdm')
+check(binanceLookup?.type === 'connector' && binanceRegistry?.type === 'connector' && JSON.stringify(binanceLookup.extendedCapabilities) === JSON.stringify(binanceRegistry.extendedCapabilities), 'catalog lookup propagates typed extendedCapabilities for Binance USD-M')
+const marketlensLookup = catalogLookup.get('marketlens'), marketlensRegistry = moduleRegistry.get('marketlens')
+check(marketlensLookup?.type === 'connector' && marketlensRegistry?.type === 'connector' && JSON.stringify(marketlensLookup.extendedCapabilities) === JSON.stringify(marketlensRegistry.extendedCapabilities), 'catalog lookup propagates typed priceLevels profiles for MarketLens')
+const layerLookup = catalogLookup.get('aggregated-liquidations')
+check(layerLookup?.type === 'layer' && layerLookup.capabilities.join(',') === 'liquidations' && moduleRegistry.get('aggregated-liquidations')?.type === 'layer', 'catalog lookup propagates layer metadata and type')
+check(catalogLookup.get('kpi-card')?.type === 'tool' && JSON.stringify(catalogLookup.get('kpi-card')?.capabilities) === JSON.stringify(moduleRegistry.get('kpi-card')?.capabilities), 'catalog lookup preserves existing base tool capabilities')
+const extendedCapabilities = validateCompatibility({ modules: [
+  { id: 'binance-usdm', capabilities: ['trades:BTCUSDT', 'candles:BTCUSDT', 'orderBook:BTCUSDT', 'openInterest:BTCUSDT', 'fundingRate:BTCUSDT', 'liquidations:BTCUSDT'] },
+  { id: 'hyperliquid', capabilities: ['orderBook:BTCUSDT', 'accountFills:BTC'] },
+  { id: 'lighter', capabilities: ['liquidations:BTCUSDT', 'accountFills:BTC'] },
+  { id: 'marketlens', capabilities: ['priceLevels', 'priceLevels:BTC'] },
+  { id: 'mdv', capabilities: ['orderBook:BTCUSDT'] },
+  { id: 'polymarket', capabilities: ['markets', 'orderBook'] },
+] }, moduleRegistry)
+check(extendedCapabilities.compatible, 'canonical #76 validator matches base and typed extended connector capability keys')
+const missingExtended = validateCompatibility({ modules: [{ id: 'binance-usdm', capabilities: ['liquidations:ETHUSDT', 'orderBook:ETHUSDT'] }] }, moduleRegistry)
+same(missingExtended.issues[0]?.status, 'missing-capability', 'unknown extended instrument requirements stay missing-capability')
+check(missingExtended.issues[0]?.reason.includes('liquidations:ETHUSDT') && missingExtended.issues[0]?.reason.includes('orderBook:ETHUSDT') === true, 'missing capability reason names the extended keys')
 // Five-chart BTC VWAP Workspace preset shape compatible with workspace/core Workspace/WidgetConfig/layout.
 check(BTC_VWAP_WORKSPACE_PRESET.kind === 'workspace' && BTC_VWAP_WORKSPACE_PRESET.ownership.kind === 'official' && BTC_VWAP_WORKSPACE_PRESET.containers.length === 5 && BTC_VWAP_WORKSPACE_PRESET.widgets.length === 5, 'workspace preset carries five charts')
-const built = buildWorkspaceFromPreset(BTC_VWAP_WORKSPACE_PRESET), parsed = parseWorkspaceConfig(serializeWorkspaceConfig({ formatVersion: 1, activeWorkspaceId: built.id, workspaces: [built] })), workspaceReport = validatePreset(BTC_VWAP_WORKSPACE_PRESET), workspaceDirect = validatePresetCompatibility(presetValidationWidgets(BTC_VWAP_WORKSPACE_PRESET), moduleRegistry)
+const built = buildWorkspaceFromPreset(BTC_VWAP_WORKSPACE_PRESET), parsed = parseWorkspaceConfig(serializeWorkspaceConfig({ formatVersion: 1, activeWorkspaceId: built.id, workspaces: [built] })), workspaceReport = validatePreset(BTC_VWAP_WORKSPACE_PRESET), workspaceDirect = validatePresetCompatibility(presetValidationWidgets(BTC_VWAP_WORKSPACE_PRESET), moduleRegistry), workspaceCatalogReport = validatePresetAgainstCatalogEntries(BTC_VWAP_WORKSPACE_PRESET, catalogEntries)
 check(parsed !== null && parsed.workspaces[0]?.screens.length === SCREEN_COUNT, 'workspace preset round-trips through workspace/core storage with nine Screens')
 same(parsed.workspaces[0].screens[0].layout.containers.map((c) => c.id), BTC_VWAP_WORKSPACE_PRESET.containers.map((c) => c.id), 'workspace preset layout preserves five Container ids')
 same(parsed.workspaces[0].screens[0].layout.stackOrder, BTC_VWAP_WORKSPACE_PRESET.containers.map((c) => c.id), 'workspace preset stack order matches Containers')
@@ -57,9 +90,11 @@ check(allLayers.some((l) => l.placement === 'overlay' && l.moduleId === 'time-ba
 check(['candlestick-chart', 'binance-usdm', 'time-based-vwap', 'rolling-vwap', 'rolling-vwap-distance', 'ema', 'rsi', 'aggregated-liquidations', 'liquidation-event-marks'].every((id) => layerIds.includes(id)), 'workspace required modules list real existing module/indicator IDs')
 const liquidationSource = { connectorId: 'binance-usdm', dataType: 'liquidations', instrument: 'BTCUSDT' }, liquidationLayers = allLayers.filter((l) => l.moduleId === 'aggregated-liquidations' || l.moduleId === 'liquidation-event-marks'), chart5Input = presetValidationWidgets(BTC_VWAP_WORKSPACE_PRESET)[4]
 same(liquidationLayers.map((l) => l.source), [liquidationSource, liquidationSource], 'Chart 5 liquidation layers carry independent liquidations:BTCUSDT source'); check(liquidationLayers.length === 2 && allLayers.filter((l) => l.moduleId !== 'aggregated-liquidations' && l.moduleId !== 'liquidation-event-marks').every((l) => l.source === undefined), 'only liquidation layers declare data sources'); same((parsed.workspaces[0].screens[0].widgets[4].settings.layers as readonly Record<string, unknown>[]).slice(2).map((l) => l.source), [liquidationSource, liquidationSource], 'liquidation layer sources round-trip through workspace storage serialization'); same(chart5Input?.requiredModules.find((m) => m.id === 'binance-usdm')?.capabilities, ['candles:BTCUSDT', 'liquidations:BTCUSDT'], 'adapter aggregates layer-source capabilities into binance-usdm requirement')
-same(workspaceReport, workspaceDirect, 'workspace validation result equals direct #76 call'); check(!workspaceReport.compatible && workspaceReport.dependentWidgets.length === 5, 'unregistered indicator metadata is reported through validator rather than fabricated')
+same(workspaceReport, workspaceDirect, 'workspace validation result equals direct #76 call'); check(workspaceReport.compatible && workspaceReport.widgets.length === 5 && workspaceReport.widgets.every((entry) => entry.report.compatible), 'BTC VWAP Workspace validates every registered indicator, layer and connector requirement as compatible')
+same(workspaceCatalogReport, workspaceReport, 'catalog-facing wrapper equals registry validation for BTC VWAP Workspace')
+check(workspaceCatalogReport.compatible && workspaceCatalogReport.widgets.length === 5 && workspaceCatalogReport.widgets.every((entry) => entry.report.compatible), 'BTC VWAP Workspace catalog validation resolves all five widgets as compatible')
 const chart5Report = workspaceReport.widgets[4]?.report, chart5Issues = chart5Report?.issues ?? []
-check(workspaceReport.dependentWidgets.slice(0, 4).every((entry) => entry.report.issues.every((issue) => issue.status === 'missing-module') && entry.report.issues.length >= 2), 'charts 1-4 report missing indicator/layer modules via validator'); check(chart5Report?.results.map((r) => r.status).join(',') === 'compatible,missing-capability,missing-module,missing-module,missing-module,missing-module' && chart5Issues[0]?.moduleId === 'binance-usdm' && chart5Issues[0]?.status === 'missing-capability' && chart5Issues[0]?.reason.includes('lacks required capabilities: liquidations:BTCUSDT') && chart5Issues.slice(1).every((issue) => issue.status === 'missing-module' && issue.reason.includes('not installed')), 'Chart 5 reports missing liquidations:BTCUSDT capability on binance-usdm while preserving existing missing-module reasons'); same(workspaceReport.affectedContainerIds, BTC_VWAP_WORKSPACE_PRESET.containers.map((c) => c.id), 'affected container ids preserve preset order')
+check(workspaceReport.dependentWidgets.length === 0 && chart5Issues.length === 0 && chart5Report?.results.map((r) => r.status).join(',') === 'compatible,compatible,compatible,compatible,compatible,compatible' && chart5Report?.results[1]?.moduleId === 'binance-usdm' && chart5Report?.results[1]?.status === 'compatible', 'Chart 5 binance-usdm requirement with candles:BTCUSDT and liquidations:BTCUSDT resolves through registered metadata'); same(workspaceReport.affectedContainerIds, [], 'no affected container ids remain once metadata is registered')
 const workspaceAddition = presetAddition(BTC_VWAP_WORKSPACE_PRESET)
 check(workspaceAddition.kind === 'workspace' && workspaceAddition.workspace.screens.length === SCREEN_COUNT, 'workspace presetAddition emits deterministic nine-Screen workspace config'); same(workspaceAddition.kind === 'workspace' ? workspaceAddition.workspace : null, built, 'presetAddition workspace is deterministic')
 // Non-executable config only: #77 sanitization finds nothing private/executable/market in presets and round-trips them.

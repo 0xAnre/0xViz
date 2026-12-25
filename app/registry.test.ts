@@ -17,12 +17,22 @@ function equal(actual: unknown, expected: unknown, message: string): void {
   check(actual === expected, `${message} (expected ${String(expected)}, got ${String(actual)})`)
 }
 
-equal(MODULE_METADATA.length, 4, 'static table holds KPI Card, Candlestick Chart, Binance USD-M and Trades Table records')
-equal(moduleRegistry.list().length, 4, 'list() returns every record')
-equal(moduleRegistry.list('tool').length, 3, 'list(tool) returns the KPI Card, Candlestick Chart and Trades Table')
-equal(moduleRegistry.list('connector').length, 1, 'list(connector) returns Binance USD-M')
-equal(moduleRegistry.list('indicator').length, 0, 'no indicator metadata is registered')
-equal(moduleRegistry.list('drawing-tool').length, 0, 'no drawing tool metadata is registered')
+const EXPECTED_IDS = [
+  'kpi-card', 'candlestick-chart', 'trades-table',
+  'binance-usdm', 'hyperliquid', 'lighter', 'marketlens', 'mdv', 'polymarket',
+  'cvd', 'ema', 'order-book-imbalance', 'rolling-vwap', 'rolling-vwap-distance', 'rsi', 'time-based-vwap',
+  'line', 'rectangle', 'anchored-vwap', 'fixed-range-volume-profile',
+  'aggregated-liquidations', 'liquidation-event-marks', 'liquidation-levels', 'stop-loss-levels', 'take-profit-levels', 'position-markers',
+]
+equal(MODULE_METADATA.length, EXPECTED_IDS.length, 'static table holds every existing tool, connector, indicator, drawing tool and layer record')
+check(EXPECTED_IDS.every((id) => moduleRegistry.get(id) !== undefined), 'every expected existing module ID is registered')
+equal(moduleRegistry.list().length, EXPECTED_IDS.length, 'list() returns every record')
+equal(moduleRegistry.list('tool').map((record) => record.id).join(','), 'kpi-card,candlestick-chart,trades-table', 'list(tool) returns the three existing Tools')
+equal(moduleRegistry.list('connector').map((record) => record.id).join(','), 'binance-usdm,hyperliquid,lighter,marketlens,mdv,polymarket', 'list(connector) returns the six existing Connectors')
+equal(moduleRegistry.list('indicator').map((record) => record.id).join(','), 'cvd,ema,order-book-imbalance,rolling-vwap,rolling-vwap-distance,rsi,time-based-vwap', 'list(indicator) returns all seven Indicators')
+equal(moduleRegistry.list('drawing-tool').map((record) => record.id).join(','), 'line,rectangle,anchored-vwap,fixed-range-volume-profile', 'list(drawing-tool) returns all four Drawing Tools')
+equal(moduleRegistry.list('layer').map((record) => record.id).join(','), 'aggregated-liquidations,liquidation-event-marks,liquidation-levels,stop-loss-levels,take-profit-levels,position-markers', 'list(layer) returns all six Layers')
+check(moduleRegistry.list('layer').every((record) => record.type === 'layer' && record.version === '0.1.0' && record.author === '0xViz' && record.capabilities.length > 0), 'Layer metadata records carry type, version, author and declared capabilities')
 check(
   MODULE_METADATA.every((record) =>
     Object.values(record).every((value) => typeof value !== 'function'),
@@ -33,7 +43,23 @@ check(
 equal(moduleRegistry.get('kpi-card')?.displayName, 'KPI Card', 'get(kpi-card) returns metadata')
 equal(moduleRegistry.get('candlestick-chart')?.displayName, 'Candlestick Chart', 'get(candlestick-chart) returns metadata')
 equal(moduleRegistry.get('trades-table')?.displayName, 'Trades Table', 'get(trades-table) returns metadata')
-equal(moduleRegistry.get('binance-usdm')?.type, 'connector', 'get(binance-usdm) returns connector')
+const binance = moduleRegistry.get('binance-usdm')
+check(binance?.type === 'connector', 'get(binance-usdm) returns connector')
+check(binance.capabilities.map((capability) => capability.dataType).join(',') === 'trades,candles' && binance.capabilities.every((capability) => capability.instruments.join(',') === 'BTCUSDT'), 'Binance USD-M base capabilities remain Trades and Candles BTCUSDT')
+check((binance.extendedCapabilities ?? []).map((capability) => capability.dataType).join(',') === 'orderBook,openInterest,fundingRate,liquidations' && (binance.extendedCapabilities ?? []).every((capability) => capability.instruments.join(',') === 'BTCUSDT'), 'Binance USD-M extended capabilities mirror declared BTCUSDT derivative data')
+const hyperliquid = moduleRegistry.get('hyperliquid')
+check(hyperliquid?.type === 'connector' && hyperliquid.capabilities.map((capability) => capability.dataType).join(',') === 'trades,candles' && (hyperliquid.extendedCapabilities ?? []).some((capability) => capability.dataType === 'orderBook' && capability.instruments.includes('BTCUSDT')) && (hyperliquid.extendedCapabilities ?? []).some((capability) => capability.dataType === 'accountFills' && capability.instruments.includes('BTC')), 'Hyperliquid metadata declares base Trades/Candles plus Order Book and Account Fills extended capabilities')
+const lighter = moduleRegistry.get('lighter')
+check(lighter?.type === 'connector' && lighter.capabilities.map((capability) => capability.dataType).join(',') === 'trades' && (lighter.extendedCapabilities ?? []).map((capability) => capability.dataType).join(',') === 'orderBook,liquidations,accountFills', 'Lighter metadata keeps Trades base plus Order Book, Liquidations and Account Fills extended capabilities')
+const marketlens = moduleRegistry.get('marketlens')
+check(marketlens?.type === 'connector' && marketlens.capabilities.length === 0 && (marketlens.extendedCapabilities ?? []).some((capability) => capability.dataType === 'priceLevels' && capability.instruments.join(',') === 'BTC' && capability.profiles.join(',') === 'liquidation,stop-loss,take-profit'), 'MarketLens metadata declares BTC Price Levels capability with all profiles')
+const mdv = moduleRegistry.get('mdv')
+check(mdv?.type === 'connector' && mdv.capabilities.length === 0 && (mdv.extendedCapabilities ?? []).some((capability) => capability.dataType === 'orderBook' && capability.instruments.join(',') === 'BTCUSDT'), 'Market Data Vault metadata declares the BTCUSDT Order Book capability')
+const polymarket = moduleRegistry.get('polymarket')
+check(polymarket?.type === 'connector' && polymarket.capabilities.length === 0 && polymarket.extendedCapabilities?.every((capability) => capability.instruments.length === 0) === true && ['markets', 'orderBook'].every((dataType) => (polymarket.extendedCapabilities ?? []).some((capability) => capability.dataType === dataType)), 'Polymarket declares dynamic markets and orderBook capabilities without fixed instruments')
+equal(moduleRegistry.get('time-based-vwap')?.type, 'indicator', 'get(time-based-vwap) returns indicator metadata')
+equal(moduleRegistry.get('rectangle')?.displayName, 'Rectangle / Box', 'get(rectangle) returns drawing tool metadata')
+equal(moduleRegistry.get('liquidation-levels')?.displayName, 'Liquidation Levels', 'get(liquidation-levels) returns layer metadata')
 equal(moduleRegistry.get('missing'), undefined, 'unknown ID lookup returns undefined')
 
 const compatible = moduleRegistry.checkCompatibility('kpi-card', 'binance-usdm')
@@ -48,6 +74,20 @@ const candlesCompatible = moduleRegistry.checkCompatibility('candlestick-chart',
 equal(candlesCompatible.compatible, true, 'Candlestick Chart is compatible with Binance USD-M Candles BTCUSDT')
 check(candlesCompatible.reason.includes('candles:BTCUSDT'), 'compatible reason names matched candle data')
 
+const hyperliquidTrades = moduleRegistry.checkCompatibility('kpi-card', 'hyperliquid')
+equal(hyperliquidTrades.compatible, true, 'KPI Card is compatible with Hyperliquid Trades BTCUSDT')
+const lighterTrades = moduleRegistry.checkCompatibility('kpi-card', 'lighter')
+equal(lighterTrades.compatible, true, 'KPI Card is compatible with Lighter Trades BTCUSDT')
+const hyperliquidCandles = moduleRegistry.checkCompatibility('candlestick-chart', 'hyperliquid')
+equal(hyperliquidCandles.compatible, true, 'Candlestick Chart is compatible with Hyperliquid Candles BTCUSDT')
+const lighterCandles = moduleRegistry.checkCompatibility('candlestick-chart', 'lighter')
+equal(lighterCandles.compatible, false, 'Candlestick Chart is incompatible with Lighter without Candles')
+check(lighterCandles.reason.includes('supports no data type'), 'Lighter incompatibility reason names the missing shared data type')
+const marketlensTrades = moduleRegistry.checkCompatibility('kpi-card', 'marketlens')
+equal(marketlensTrades.compatible, false, 'KPI Card is incompatible with MarketLens Price Levels only')
+const polymarketTrades = moduleRegistry.checkCompatibility('kpi-card', 'polymarket')
+equal(polymarketTrades.compatible, false, 'KPI Card is incompatible with Polymarket markets and orderBook only')
+
 const tool: ToolMetadata = {
   id: 'test-tool', displayName: 'Test Tool', type: 'tool', version: '1.0.0', author: 'test',
   capabilities: [{ dataType: 'trades', instruments: ['BTCUSDT'] }],
@@ -58,6 +98,9 @@ const otherConnector: ConnectorMetadata = {
 }
 const emptyConnector: ConnectorMetadata = {
   ...otherConnector, id: 'empty-connector', capabilities: [],
+}
+const extendedConnector: ConnectorMetadata = {
+  ...otherConnector, id: 'extended-connector', capabilities: [], extendedCapabilities: [{ dataType: 'orderBook', instruments: ['BTCUSDT'] }],
 }
 const customRegistry = createModuleRegistry([tool, otherConnector, emptyConnector])
 
@@ -74,6 +117,9 @@ check(
   emptyResult.reason.includes('declares no available data'),
   'empty connector states the reason',
 )
+const extendedResult = createModuleRegistry([tool, extendedConnector]).checkCompatibility('test-tool', 'extended-connector')
+equal(extendedResult.compatible, false, 'trades Tool is incompatible with an Order Book only Connector')
+check(extendedResult.reason.includes('declares no available data'), 'extended-only connector declares no base Tool data capabilities')
 
 equal(
   moduleRegistry.checkCompatibility('missing', 'binance-usdm').compatible,

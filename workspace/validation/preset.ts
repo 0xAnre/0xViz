@@ -5,7 +5,7 @@
  * reports per Widget; version, capability and status rules stay in validator.ts.
  */
 import { moduleRegistry } from '../../app/modules.ts'
-import type { DataCapability, ModuleMetadata, ModuleType } from '../../contracts/index.ts'
+import type { DataCapability, ExtendedConnectorCapability, ModuleMetadata, ModuleType } from '../../contracts/index.ts'
 import {
   validateCompatibility,
   type CompatibilityOptions,
@@ -27,7 +27,10 @@ export interface CatalogModuleInput {
   readonly type: ModuleType
   readonly version: string
   readonly author: string
-  readonly capabilities: readonly (DataCapability | string)[]
+  /** Base data capabilities, typed extended connector capabilities or text capability names. */
+  readonly capabilities: readonly (DataCapability | ExtendedConnectorCapability | string)[]
+  /** Optional typed extended connector capabilities supplied separately from capabilities. */
+  readonly extendedCapabilities?: readonly ExtendedConnectorCapability[]
 }
 
 export interface PresetWidgetCompatibility<T extends PresetWidgetInput = PresetWidgetInput> {
@@ -54,18 +57,31 @@ function requiredModulesOf(widget: unknown): readonly ModuleRequirement[] | unde
   return fieldOf(widget, 'requiredModules') as readonly ModuleRequirement[] | undefined
 }
 
+function isBaseDataCapability(capability: DataCapability | ExtendedConnectorCapability): capability is DataCapability {
+  return capability.dataType === 'trades' || capability.dataType === 'candles'
+}
+
+function isExtendedConnectorCapability(capability: DataCapability | ExtendedConnectorCapability): capability is ExtendedConnectorCapability {
+  return capability.dataType !== 'trades' && capability.dataType !== 'candles'
+}
+
 function metadataFromCatalog(entry: CatalogModuleInput): ModuleMetadata {
   const identity = { id: entry.id, displayName: entry.displayName, version: entry.version, author: entry.author }
   if (entry.type === 'tool' || entry.type === 'connector') {
-    const capabilities = entry.capabilities.filter((value): value is DataCapability => typeof value !== 'string')
-    return entry.type === 'tool'
-      ? { ...identity, type: 'tool', capabilities }
+    const capabilities = entry.capabilities.filter((value): value is DataCapability => typeof value !== 'string' && isBaseDataCapability(value))
+    if (entry.type === 'tool') return { ...identity, type: 'tool', capabilities }
+    const extendedCapabilities = [
+      ...entry.capabilities.filter((value): value is ExtendedConnectorCapability => typeof value !== 'string' && isExtendedConnectorCapability(value)),
+      ...(entry.extendedCapabilities ?? []),
+    ]
+    return extendedCapabilities.length > 0
+      ? { ...identity, type: 'connector', capabilities, extendedCapabilities }
       : { ...identity, type: 'connector', capabilities }
   }
   const capabilities = entry.capabilities.filter((value): value is string => typeof value === 'string')
-  return entry.type === 'indicator'
-    ? { ...identity, type: 'indicator', capabilities }
-    : { ...identity, type: 'drawing-tool', capabilities }
+  if (entry.type === 'indicator') return { ...identity, type: 'indicator', capabilities }
+  if (entry.type === 'layer') return { ...identity, type: 'layer', capabilities }
+  return { ...identity, type: 'drawing-tool', capabilities }
 }
 
 /**

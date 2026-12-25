@@ -27,8 +27,10 @@ same(applySelection(complete, 'instrument', 'BTCUSDT'), { connectorId: 'binance-
 same(applySelection(complete, 'connectorId', 'binance-usdm'), { connectorId: 'binance-usdm', instrument: '', timeframe: '' }, 'changing Exchange resets Symbol and Timeframe')
 
 const connectors = compatibleConnectors(moduleRegistry)
-same(connectors.map((record) => record.id), ['binance-usdm'], 'metadata compatibility lists Binance USD-M')
-same(instrumentsFor(connectors[0]), ['BTCUSDT'], 'connector metadata declares BTCUSDT candles')
+same(connectors.map((record) => record.id), ['binance-usdm', 'hyperliquid'], 'metadata compatibility lists Connectors supplying BTCUSDT Candles')
+same(instrumentsFor(connectors[0]), ['BTCUSDT'], 'Binance USD-M metadata declares BTCUSDT candles')
+same(instrumentsFor(connectors[1]), ['BTCUSDT'], 'Hyperliquid metadata declares BTCUSDT candles')
+check(!connectors.some((record) => record.id === 'lighter'), 'Lighter stays excluded because it declares no Candles capability')
 eq(instrumentLabel('BTCUSDT'), 'BTCUSDT USD-M perpetual', 'symbol label names USD-M perpetual')
 
 eq(TIMEFRAMES.length, 9, 'nine approved timeframes')

@@ -2,11 +2,11 @@
  * Minimal capabilities catalog over the existing static registry metadata.
  * Reads only `ModuleRegistry.list()`; no module implementation is imported.
  */
-import type { DataCapability, DataType, ModuleMetadata, ModuleType } from '../../contracts/index.ts'
+import type { DataCapability, DataType, ExtendedConnectorCapability, ModuleMetadata, ModuleType } from '../../contracts/index.ts'
 import type { ModuleRegistry } from '../../app/registry.ts'
 
-/** Declared capability copied from registry metadata: data capability or capability name. */
-export type CatalogCapability = DataCapability | string
+/** Declared capability exposed by the catalog: a base data capability, typed extended connector capability or capability name. */
+export type CatalogCapability = DataCapability | ExtendedConnectorCapability | string
 
 /** One installed module exposed to humans and coding agents. */
 export interface CatalogEntry {
@@ -28,24 +28,33 @@ export interface CatalogFilter {
 }
 
 export const MODULE_TYPE_LABELS: Record<ModuleType, string> = {
-  tool: 'Tool', connector: 'Connector', indicator: 'Indicator', 'drawing-tool': 'Drawing Tool',
+  tool: 'Tool', connector: 'Connector', indicator: 'Indicator', 'drawing-tool': 'Drawing Tool', layer: 'Layer',
 }
-const MODULE_TYPE_ORDER: readonly ModuleType[] = ['tool', 'connector', 'indicator', 'drawing-tool']
+const MODULE_TYPE_ORDER: readonly ModuleType[] = ['tool', 'connector', 'indicator', 'drawing-tool', 'layer']
+
+function isBaseDataCapability(capability: CatalogCapability): capability is DataCapability {
+  return typeof capability !== 'string' && (capability.dataType === 'trades' || capability.dataType === 'candles')
+}
 
 function cloneCapability(capability: CatalogCapability): CatalogCapability {
-  return typeof capability === 'string' ? capability : { dataType: capability.dataType, instruments: [...capability.instruments] }
+  if (typeof capability === 'string') return capability
+  return 'profiles' in capability
+    ? { ...capability, instruments: [...capability.instruments], profiles: [...capability.profiles] }
+    : { ...capability, instruments: [...capability.instruments] }
 }
 
 function declaredDataTypes(capabilities: readonly CatalogCapability[]): DataType[] {
   const dataTypes: DataType[] = []
   for (const capability of capabilities) {
-    if (typeof capability !== 'string' && !dataTypes.includes(capability.dataType)) dataTypes.push(capability.dataType)
+    if (isBaseDataCapability(capability) && !dataTypes.includes(capability.dataType)) dataTypes.push(capability.dataType)
   }
   return dataTypes
 }
 
 function toEntry(record: ModuleMetadata): CatalogEntry {
-  const raw: readonly CatalogCapability[] = record.capabilities
+  const raw: readonly CatalogCapability[] = record.type === 'connector'
+    ? [...record.capabilities, ...(record.extendedCapabilities ?? [])]
+    : record.capabilities
   const capabilities = raw.map(cloneCapability)
   return {
     id: record.id, displayName: record.displayName, type: record.type,
@@ -78,10 +87,11 @@ export function getCatalogEntry(entries: readonly CatalogEntry[], id: string): C
   return entries.find((entry) => entry.id === id)
 }
 
-/** Human-readable capability label; data capabilities include their instruments. */
+/** Human-readable capability label; data capabilities include their instruments and profiles when declared. */
 export function formatCapability(capability: CatalogCapability): string {
   if (typeof capability === 'string') return capability
-  return capability.instruments.length > 0 ? `${capability.dataType}: ${capability.instruments.join(', ')}` : capability.dataType
+  const base = capability.instruments.length > 0 ? `${capability.dataType}: ${capability.instruments.join(', ')}` : capability.dataType
+  return 'profiles' in capability && capability.profiles.length > 0 ? `${base} (${capability.profiles.join(', ')})` : base
 }
 
 /** Serializes entries as stable JSON matching registry field shapes, for agents and tooling. */
@@ -96,7 +106,9 @@ export function serializeCatalog(entries: readonly CatalogEntry[]): string {
     capabilities: entry.capabilities.map((capability) =>
       typeof capability === 'string'
         ? capability
-        : { dataType: capability.dataType, instruments: [...capability.instruments] },
+        : 'profiles' in capability
+          ? { dataType: capability.dataType, instruments: [...capability.instruments], profiles: [...capability.profiles] }
+          : { dataType: capability.dataType, instruments: [...capability.instruments] },
     ),
     dataTypes: [...entry.dataTypes],
   })), null, 2)

@@ -114,10 +114,16 @@ export function checkVersionConstraint(installed: string, constraint: string): V
 }
 function declaredCapabilityKeys(metadata: ModuleMetadata): string[] {
   const keys: string[] = []
-  for (const capability of metadata.capabilities) {
-    if (typeof capability === 'string') { keys.push(capability); continue }
+  const addDataCapability = (capability: { readonly dataType: string; readonly instruments: readonly string[] }): void => {
     keys.push(capability.dataType)
     for (const instrument of capability.instruments) keys.push(`${capability.dataType}:${instrument}`)
+  }
+  for (const capability of metadata.capabilities) {
+    if (typeof capability === 'string') { keys.push(capability); continue }
+    addDataCapability(capability)
+  }
+  if (metadata.type === 'connector') {
+    for (const capability of metadata.extendedCapabilities ?? []) addDataCapability(capability)
   }
   return keys
 }
