@@ -60,21 +60,28 @@ export function alphaColor(color: string, opacity: number): string {
   const rgb = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/i.exec(color.trim())
   return rgb ? `rgba(${rgb[1]}, ${rgb[2]}, ${rgb[3]}, ${opacity})` : color
 }
-export interface ChartColorInput { background: string; foreground: string; mutedForeground: string; up: string; down: string; series?: readonly string[] }
-export interface ChartColors { background: string; text: string; labelText: string; crosshair: string; up: string; down: string; series: readonly string[]; paneSeparator: string; paneSeparatorHover: string }
+export interface ChartColorInput { background: string; foreground: string; mutedForeground: string; up: string; down: string; series?: readonly string[]; overrides?: ChartAppearanceOverrides }
+export type ChartLineWidth = 1 | 2 | 3 | 4
+/** Explicit appearance overrides resolved by Global → Tool → Widget; absent fields use theme tokens. */
+export interface ChartAppearanceOverrides { readonly candleUpColor?: string; readonly candleDownColor?: string; readonly indicatorColor?: string; readonly indicatorLineWidth?: number }
+export interface ChartColors { background: string; text: string; labelText: string; crosshair: string; up: string; down: string; series: readonly string[]; paneSeparator: string; paneSeparatorHover: string; lineWidth: ChartLineWidth }
 /** 0xDeck chart chrome: --chart-background, muted axes at 50 %, foreground crosshair at 50 %, --up/--down candles. */
 export function chartColors(input: ChartColorInput): ChartColors {
+  const overrides = input.overrides ?? {}
   const background = cssColorToRgb(input.background) ?? 'transparent'
   const text = cssColorToRgb(input.foreground) ?? '#d4d4d8'
   const label = cssColorToRgb(input.mutedForeground) ?? '#a1a1aa'
-  const up = cssColorToRgb(input.up) ?? '#dbdbdb'
-  const down = cssColorToRgb(input.down) ?? '#808080'
+  const up = cssColorToRgb(overrides.candleUpColor ?? '') ?? cssColorToRgb(input.up) ?? '#dbdbdb'
+  const down = cssColorToRgb(overrides.candleDownColor ?? '') ?? cssColorToRgb(input.down) ?? '#808080'
+  const indicator = cssColorToRgb(overrides.indicatorColor ?? '')
   const fallbackSeries = [label, text, up, down, label]
   const series = Array.from({ length: 5 }, (_, index) =>
-    cssColorToRgb(input.series?.[index] ?? '') ?? fallbackSeries[index % fallbackSeries.length])
+    indicator ?? cssColorToRgb(input.series?.[index] ?? '') ?? fallbackSeries[index % fallbackSeries.length])
+  const requestedWidth = Math.round(overrides.indicatorLineWidth ?? 2)
+  const lineWidth = (requestedWidth >= 1 && requestedWidth <= 4 ? requestedWidth : 2) as ChartLineWidth
   return {
     background, text, labelText: alphaColor(label, CHART_LABEL_OPACITY), crosshair: alphaColor(text, CHART_LABEL_OPACITY),
-    up, down, series, paneSeparator: alphaColor(label, 0.35), paneSeparatorHover: alphaColor(text, 0.2),
+    up, down, series, paneSeparator: alphaColor(label, 0.35), paneSeparatorHover: alphaColor(text, 0.2), lineWidth,
   }
 }
 export interface ChartCandlePoint { time: number; open: number; high: number; low: number; close: number }
