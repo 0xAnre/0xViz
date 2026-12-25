@@ -1,5 +1,6 @@
 export { createCandlesEngine } from './candlesEngine.ts'
 export { createIndicatorEngine } from './indicatorEngine.ts'
+export { createLiquidationsEngine } from './liquidationsEngine.ts'
 export { createOrderBookEngine } from './orderBookEngine.ts'
 export {
   failSharedStream, publishToConsumers, releaseConsumer, reportListenerError, sharedStreamKey, stopUpstream,
@@ -9,6 +10,7 @@ export type {
   IndicatorDataBinding, IndicatorDataEngines, IndicatorEngine, IndicatorInputBinding, IndicatorListener,
   IndicatorRequest, IndicatorSubscription, IndicatorUpstreamBinding,
 } from './indicatorEngine.ts'
+export type { LiquidationsEngine, LiquidationsStreamRequest } from './liquidationsEngine.ts'
 export type { OrderBookEngine, OrderBookStreamRequest } from './orderBookEngine.ts'
 export type {
   SharedStreamRequest, SharedStreamState, StreamConsumer, StreamListener, StreamSettings, StreamUpstream,

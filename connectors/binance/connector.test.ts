@@ -1,16 +1,18 @@
 // Deterministic Binance USD-M Trades and Candles connector checks with a mocked CCXT client; no network or CCXT import.
-import type { Candle, FundingRate, OpenInterest, OrderBook, Timeframe, Trade } from '../../contracts/index.ts'
+import type { Candle, FundingRate, Liquidation, OpenInterest, OrderBook, Timeframe, Trade } from '../../contracts/index.ts'
 import { TIMEFRAMES } from '../../contracts/index.ts'
 import type { BinanceUsdmExchange } from './connector.ts'
 import {
   BINANCE_USDM_AVAILABLE_DATA,
   BINANCE_USDM_EXTENDED_AVAILABLE_DATA,
   BINANCE_USDM_IDENTITY,
+  BINANCE_USDM_LIQUIDATIONS_DATA,
   BINANCE_USDM_ORDER_BOOK_DATA,
   createBinanceUsdmConnector,
   createBinanceUsdmTradesConnector,
   normaliseCcxtCandle,
   normaliseCcxtFundingRate,
+  normaliseCcxtLiquidation,
   normaliseCcxtOpenInterest,
   normaliseCcxtOrderBook,
   normaliseCcxtTrade,
@@ -29,6 +31,7 @@ const same = (actual: unknown, expected: unknown, message: string): void =>
   equal(JSON.stringify(actual), JSON.stringify(expected), message)
 
 const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
+const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error)
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -448,16 +451,20 @@ async function derivativeMetadataCheck(): Promise<void> {
   let created = false
   const connector = createBinanceUsdmConnector({ createExchange: () => { created = true; return Promise.reject(new Error('unexpected')) } })
   check(connector.extendedAvailableData === BINANCE_USDM_EXTENDED_AVAILABLE_DATA, 'extendedAvailableData exposes the declared derivative capabilities')
+  check(connector.liquidationAvailableData === BINANCE_USDM_LIQUIDATIONS_DATA, 'liquidationAvailableData exposes the declared Liquidations capability')
   same(connector.extendedAvailableData, [
     { dataType: 'trades', instruments: ['BTCUSDT'] }, { dataType: 'candles', instruments: ['BTCUSDT'] },
     { dataType: 'orderBook', instruments: ['BTCUSDT'] },
     { dataType: 'openInterest', instruments: ['BTCUSDT'] }, { dataType: 'fundingRate', instruments: ['BTCUSDT'] },
-  ], 'extended capabilities declare BTCUSDT trades, candles, orderBook, openInterest and fundingRate')
+    { dataType: 'liquidations', instruments: ['BTCUSDT'] },
+  ], 'extended capabilities declare BTCUSDT trades, candles, orderBook, openInterest, fundingRate and liquidations')
+  same(connector.liquidationAvailableData, [{ dataType: 'liquidations', instruments: ['BTCUSDT'] }], 'Liquidations capability declares BTCUSDT')
   check(connector.availableData === BINANCE_USDM_AVAILABLE_DATA, 'base availableData stays trades and candles')
   let rejected = 0
   try { connector.subscribeOpenInterest('ETHUSDT', { onOpenInterest() {} }) } catch { rejected += 1 }
   try { connector.subscribeFundingRate('ETHUSDT', { onFundingRate() {} }) } catch { rejected += 1 }
-  equal(rejected, 2, 'Open Interest and Funding Rate reject an undeclared instrument synchronously')
+  try { connector.subscribeLiquidations('ETHUSDT', { onLiquidation() {} }) } catch { rejected += 1 }
+  equal(rejected, 3, 'Open Interest, Funding Rate and Liquidations reject an undeclared instrument synchronously')
   equal(created, false, 'creating the connector and rejecting instruments does not start CCXT')
 }
 
@@ -632,6 +639,80 @@ async function orderBookErrorReconnectCheck(): Promise<void> {
   equal(recovered.closeCalls, 1, 'reconnected order book client socket is closed once')
 }
 
+type LiquidationStep = { type: 'liquidations'; raws: readonly unknown[] } | { type: 'liquidationsError'; error: unknown } | { type: 'pending' }
+const liquidationRaw = {
+  info: { s: 'BTCUSDT', S: 'SELL', ap: '42000.5', l: '0.25', T: derivativeTimestamp }, symbol: 'BTC/USDT:USDT', contracts: 0.25, contractSize: 1, price: 42000.5, side: 'sell', baseValue: 0.25, quoteValue: 10500.125, timestamp: derivativeTimestamp, datetime: '2023-11-14T22:13:20.000Z',
+}
+const expectedLiquidation: Liquidation = { timestamp: derivativeTimestamp, venue: 'binance-usdm', symbol: 'BTCUSDT', side: 'long', price: 42000.5, quantity: 0.25, notional: 10500.125 }
+const liquidationRawNext = { ...liquidationRaw, timestamp: derivativeTimestamp + 100, side: 'buy', price: '41900', baseValue: '1', quoteValue: '41900' }
+const expectedLiquidationNext: Liquidation = { ...expectedLiquidation, timestamp: derivativeTimestamp + 100, side: 'short', price: 41900, quantity: 1, notional: 41900 }
+function fakeLiquidationExchange(steps: readonly LiquidationStep[] = []) {
+  const requested: string[] = [], unwatched: string[] = [], pending: Array<(raws: readonly unknown[]) => void> = []; let watchCalls = 0, closeCalls = 0
+  const client: BinanceUsdmExchange = {
+    watchTrades() { return Promise.resolve([]) }, fetchOHLCV() { return Promise.resolve([]) }, watchOHLCV() { return Promise.resolve([]) },
+    watchLiquidations(symbol: string) {
+      requested.push(symbol); const step = steps[watchCalls++]
+      if (step?.type === 'liquidations') return Promise.resolve(step.raws)
+      if (step?.type === 'liquidationsError') return Promise.reject(step.error)
+      return new Promise<readonly unknown[]>((resolve) => { pending.push(resolve) })
+    },
+    unWatchLiquidations(symbol: string) { unwatched.push(symbol); return Promise.resolve() },
+    close() { closeCalls += 1; for (const resolve of pending.splice(0)) resolve([liquidationRaw]); return Promise.resolve() },
+  }
+  return { client, requested, unwatched, get closeCalls() { return closeCalls } }
+}
+async function liquidationNormalisationCheck(): Promise<void> {
+  same(normaliseCcxtLiquidation(liquidationRaw, 'BTCUSDT'), expectedLiquidation, 'CCXT liquidation maps to the Liquidations contract with liquidated position side')
+  same(normaliseCcxtLiquidation({ ...liquidationRaw, quoteValue: undefined }, 'BTCUSDT'), expectedLiquidation, 'missing quoteValue derives notional from price and base quantity')
+  same(normaliseCcxtLiquidation(liquidationRawNext, 'BTCUSDT'), expectedLiquidationNext, 'buy forced orders map to short liquidations and numeric strings normalise')
+  equal(normaliseCcxtLiquidation(liquidationRaw, 'ETHUSDT'), null, 'liquidation normaliser rejects an undeclared instrument')
+  const malformed: unknown[] = [
+    null, 'text', {}, { ...liquidationRaw, symbol: 'ETH/USDT:USDT' }, { ...liquidationRaw, timestamp: -1 }, { ...liquidationRaw, timestamp: 1.5 }, { ...liquidationRaw, side: 'SELL' }, { ...liquidationRaw, side: undefined }, { ...liquidationRaw, price: 0 }, { ...liquidationRaw, price: 'abc' },
+    { ...liquidationRaw, baseValue: -1 }, { ...liquidationRaw, baseValue: '' }, { ...liquidationRaw, quoteValue: 0 }, { ...liquidationRaw, quoteValue: 'abc' },
+  ]
+  for (const raw of malformed) equal(normaliseCcxtLiquidation(raw, 'BTCUSDT'), null, 'malformed liquidations are dropped')
+}
+async function liquidationStreamCheck(): Promise<void> {
+  const fake = fakeLiquidationExchange([{ type: 'liquidations', raws: [null, 'bad', liquidationRaw, liquidationRawNext] }, { type: 'pending' }])
+  const delivered: Liquidation[] = [], gotBoth = deferred<void>(), connector = createBinanceUsdmConnector(fakeOptions(fake.client)); let rejected = 0
+  try { connector.subscribeLiquidations('ETHUSDT', { onLiquidation() {} }) } catch { rejected += 1 }; equal(rejected, 1, 'subscribeLiquidations rejects an undeclared instrument synchronously')
+  const subscription = connector.subscribeLiquidations('BTCUSDT', { onLiquidation(liquidation) { delivered.push(liquidation); if (delivered.length === 2) gotBoth.resolve() } })
+  await gotBoth.promise
+  equal(fake.requested[0], 'BTC/USDT:USDT', 'watchLiquidations uses the USD-M BTCUSDT perpetual symbol')
+  same(delivered, [expectedLiquidation, expectedLiquidationNext], 'valid liquidations normalise in arrival order and malformed events are dropped')
+  subscription.unsubscribe(); subscription.unsubscribe()
+  await tick()
+  same(fake.unwatched, ['BTC/USDT:USDT'], 'idempotent liquidation unsubscribe sends one CCXT unWatchLiquidations when available')
+  equal(fake.closeCalls, 1, 'liquidation unsubscribe closes the CCXT socket once')
+  same(delivered, [expectedLiquidation, expectedLiquidationNext], 'late liquidation updates after unsubscribe are not delivered')
+}
+async function liquidationErrorReconnectCheck(): Promise<void> {
+  const boom = new Error('liquidation socket failed'), failed = fakeLiquidationExchange([{ type: 'liquidationsError', error: boom }])
+  const recovered = fakeLiquidationExchange([{ type: 'liquidations', raws: [liquidationRaw] }, { type: 'pending' }])
+  const errors: unknown[] = [], received: Liquidation[] = [], gotLiquidation = deferred<void>()
+  let factoryCalls = 0
+  const subscription = createBinanceUsdmConnector({
+    createExchange: () => { factoryCalls += 1; return Promise.resolve(factoryCalls === 1 ? failed.client : recovered.client) }, reconnectDelayMs: () => 0,
+  }).subscribeLiquidations('BTCUSDT', { onLiquidation(liquidation) { received.push(liquidation); gotLiquidation.resolve() }, onError(error) { errors.push(error); throw new Error('onError listener failure must not break reconnect') } })
+  await gotLiquidation.promise
+  equal(`${factoryCalls}/${failed.closeCalls}`, '2/1', 'liquidation error closes the failed client and recreates the exchange')
+  same(errors, [boom], 'liquidation transport error reported once through onError')
+  equal(recovered.requested[0], 'BTC/USDT:USDT', 'reconnected client watches the same liquidation symbol')
+  same(received, [expectedLiquidation], 'liquidations resume after reconnect')
+  subscription.unsubscribe()
+  await tick()
+  same(recovered.unwatched, ['BTC/USDT:USDT'], 'unsubscribe releases the reconnected liquidation stream')
+  equal(recovered.closeCalls, 1, 'reconnected liquidation client socket is closed once')
+}
+async function liquidationFallbackDecisionCheck(): Promise<void> {
+  const errors: unknown[] = [], reported = deferred<void>()
+  const unsupported: BinanceUsdmExchange = { watchTrades() { return Promise.resolve([]) }, fetchOHLCV() { return Promise.resolve([]) }, watchOHLCV() { return Promise.resolve([]) }, close() { return Promise.resolve() } }
+  const subscription = createBinanceUsdmConnector({ createExchange: () => Promise.resolve(unsupported), reconnectDelayMs: () => 60_000 }).subscribeLiquidations('BTCUSDT', { onLiquidation() {}, onError(error) { errors.push(error); reported.resolve() } })
+  await reported.promise
+  equal(errors.length, 1, 'missing CCXT watchLiquidations is reported once')
+  equal(messageOf(errors[0]), 'CCXT watchLiquidations is unavailable for binance-usdm; native forceOrder fallback required.', 'unsupported CCXT liquidations capability names the documented native fallback')
+  subscription.unsubscribe(); await tick()
+}
 async function main(): Promise<void> {
   await metadataCheck()
   await normalisationCheck()
@@ -650,6 +731,10 @@ async function main(): Promise<void> {
   await orderBookNormalisationCheck()
   await orderBookStreamCheck()
   await orderBookErrorReconnectCheck()
+  await liquidationNormalisationCheck()
+  await liquidationStreamCheck()
+  await liquidationErrorReconnectCheck()
+  await liquidationFallbackDecisionCheck()
   console.log(`PASS: binance connector checks (${checks} assertions)`)
 }
 
