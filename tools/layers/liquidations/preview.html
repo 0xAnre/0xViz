@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en" data-theme="neutral" class="dark" style="color-scheme: dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:," />
+    <title>0xViz liquidation layers preview harness</title>
+    <script>
+      window.__vizPreviewErrors = [];
+      addEventListener('error', (event) => window.__vizPreviewErrors.push(String(event.message || event.error || 'error')));
+      addEventListener('unhandledrejection', (event) => window.__vizPreviewErrors.push(String(event.reason || 'unhandledrejection')));
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <!-- Non-shipped local preview only (Vite dev URL /tools/layers/liquidations/preview.html); never imported by app/ or shipped layers. -->
+    <script type="module">
+      import { createElement as h, StrictMode, useEffect, useRef, useState } from 'react'
+      import { createRoot } from 'react-dom/client'
+      import '/app/app.css'
+      import { createLiquidationsEngine } from '/engine/index.ts'
+      import { createChartAnalysisHost } from '/tools/chart/analysisHost.ts'
+      import { movePaneLayer } from '/tools/chart/chartHost.ts'
+      import { chartColors, cssColorToRgb } from '/tools/candlestick/chartModel.ts'
+      import { LayerSurface } from '/ui/chart/ChartAnalysisUi.tsx'
+      import { createLiquidationLayers, liquidationAnalysisColors } from '/tools/layers/liquidations/layers.ts'
+      import { applyLiquidationMarkers, updateLiquidationMarkers } from '/tools/layers/liquidations/eventMarks.ts'
+      const INTERVAL = 60_000, T0 = 1_700_000_040_000, THEMES = ['neutral', 'stone', 'mauve', 'taupe', 'olive', 'black', 'cream'], BTN = 'rounded-sm border border-border px-2 py-1'
+      const closes = [42010, 42080, 42050, 42120, 42190, 42140, 42090, 42160, 42230, 42200, 42170, 42240]
+      // Preview-only deterministic fixture candles/events; never imported by product code or product data.
+      const candles = closes.map((close, index) => { const open = index === 0 ? 42000 : closes[index - 1]; return { openTime: T0 + index * INTERVAL, open, high: Math.max(open, close) + 40, low: Math.min(open, close) - 40, close, volume: 10 + index } })
+      const fixture = (index, offset, side, price, notional) => ({ timestamp: T0 + index * INTERVAL + offset, side, price, notional, venue: 'preview-fixture', symbol: 'BTCUSDT', quantity: notional / price })
+      const fixtureEvents = [fixture(0, 10_000, 'long', 42000, 120000), fixture(1, 20_000, 'long', 42005, 80000), fixture(1, 35_000, 'short', 42095, 60000), fixture(3, 15_000, 'long', 42050, 180000), fixture(4, 25_000, 'short', 42210, 140000), fixture(5, 40_000, 'short', 42225, 95000), fixture(7, 10_000, 'long', 42150, 70000), fixture(9, 30_000, 'short', 42250, 160000)]
+      function createFixtureConnector() {
+        const state = { subscriptions: 0, unsubscribes: 0, listener: undefined }
+        return {
+          identity: { id: 'preview-fixture', displayName: 'Preview liquidations fixture', version: '0.0.0', author: 'preview-only' }, availableData: [], liquidationAvailableData: [{ dataType: 'liquidations', instruments: ['BTCUSDT'] }],
+          subscribeTrades() { return { unsubscribe() {} } },
+          subscribeLiquidations(_instrument, listener) { state.subscriptions += 1; state.listener = listener; return { unsubscribe() { if (state.listener === listener) { state.listener = undefined; state.unsubscribes += 1 } } } },
+          emit(event) { state.listener?.onLiquidation(event) }, fail(message) { state.listener?.onError?.(new Error(message)) }, stats: () => ({ subscriptions: state.subscriptions, unsubscribes: state.unsubscribes, connected: Boolean(state.listener) }),
+        }
+      }
+      function readColors() {
+        const style = getComputedStyle(document.documentElement), token = (name) => style.getPropertyValue(name)
+        const base = chartColors({ background: token('--chart-background'), foreground: token('--foreground'), mutedForeground: token('--muted-foreground'), up: token('--up'), down: token('--down'), series: [1, 2, 3, 4, 5].map((index) => token(`--chart-${index}`)) })
+        return { ...base, long: cssColorToRgb(token('--long')) ?? base.down, short: cssColorToRgb(token('--short')) ?? base.up }
+      }
+      function chromeOptions(lwc, colors) {
+        const line = { color: colors.crosshair, width: 1, style: lwc.LineStyle.LargeDashed, visible: true, labelVisible: true }
+        return {
+          autoSize: true, layout: { background: { type: lwc.ColorType.Solid, color: colors.background }, textColor: colors.labelText, attributionLogo: true, panes: { enableResize: true, separatorColor: colors.paneSeparator, separatorHoverColor: colors.paneSeparatorHover } },
+          grid: { vertLines: { visible: false }, horzLines: { visible: false } }, rightPriceScale: { textColor: colors.labelText, borderVisible: false }, timeScale: { textColor: colors.labelText, borderVisible: false, timeVisible: true, secondsVisible: false },
+          crosshair: { mode: lwc.CrosshairMode.Normal, vertLine: line, horzLine: line }, handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true }, handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: { time: true, price: true }, axisDoubleClickReset: { time: true, price: true } },
+        }
+      }
+      const candleOptions = (colors) => ({ upColor: colors.up, downColor: colors.down, borderVisible: false, borderUpColor: colors.up, borderDownColor: colors.down, wickUpColor: colors.up, wickDownColor: colors.down })
+      function applyScene(scene, snapshot, ui) {
+        scene.host.applyLayers([{ ...snapshot.aggregated, attachment: { ...snapshot.aggregated.attachment, visible: ui.aggregatedVisible, paneOrder: ui.paneOrder } }])
+        scene.host.applyColors(liquidationAnalysisColors(scene.colors)); updateLiquidationMarkers(scene.markersPlugin, snapshot.eventMarks.marks, scene.colors, ui.marksVisible)
+      }
+      function refreshColors(scene) {
+        scene.colors = readColors(); scene.chart.applyOptions(chromeOptions(scene.lwc, scene.colors)); scene.priceSeries.applyOptions(candleOptions(scene.colors)); applyScene(scene, scene.snapshot, scene.ui)
+      }
+      function Preview() {
+        const hostRef = useRef(null), sceneRef = useRef(null), snapshotRef = useRef(null), uiRef = useRef({ aggregatedVisible: true, marksVisible: true, paneOrder: 1 })
+        const [snapshot, setSnapshot] = useState(null), [ui, setUi] = useState(uiRef.current), [theme, setTheme] = useState('neutral')
+        uiRef.current = ui
+        const updateUi = (patch) => setUi((current) => ({ ...current, ...patch }))
+        useEffect(() => {
+          const host = hostRef.current
+          if (!host) return
+          let disposed = false, observer = null
+          void import('lightweight-charts').then((lwc) => {
+            if (disposed) return
+            const colors = readColors(), chart = lwc.createChart(host, { ...chromeOptions(lwc, colors), width: Math.max(1, host.clientWidth), height: Math.max(1, host.clientHeight) })
+            const priceSeries = chart.addSeries(lwc.CandlestickSeries, candleOptions(colors))
+            priceSeries.setData(candles.map(({ openTime, open, high, low, close }) => ({ time: Math.floor(openTime / 1000), open, high, low, close }))); chart.timeScale().fitContent()
+            const analysisHost = createChartAnalysisHost({ chart, priceSeries, lwc }), connector = createFixtureConnector(), engine = createLiquidationsEngine([connector])
+            const controller = createLiquidationLayers({ engine, connectorId: connector.identity.id, instrument: 'BTCUSDT', intervalMs: INTERVAL, candles })
+            const scene = { lwc, chart, priceSeries, host: analysisHost, colors, connector, controller, snapshot: controller.snapshot(), ui: uiRef.current, markersPlugin: applyLiquidationMarkers(lwc, priceSeries, [], colors) }
+            sceneRef.current = scene
+            const onChange = (next) => { scene.snapshot = next; scene.ui = uiRef.current; snapshotRef.current = next; setSnapshot(next); applyScene(scene, next, uiRef.current) }
+            const unsubscribe = controller.subscribe(onChange)
+            controller.start(); fixtureEvents.forEach((event) => connector.emit(event))
+            snapshotRef.current = controller.snapshot(); setSnapshot(snapshotRef.current); applyScene(scene, snapshotRef.current, uiRef.current)
+            observer = new MutationObserver(() => { if (!disposed && sceneRef.current) refreshColors(sceneRef.current) }); observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+            window.__vizLiquidationPreview = {
+              snapshot: () => snapshotRef.current, panes: () => scene.host.panes(), markerCount: () => scene.markersPlugin.markers().length, colors: () => scene.colors, connectorStats: () => connector.stats(),
+              emit: (event) => connector.emit(event), fail: (message) => connector.fail(message), clearCandles: () => controller.setCandles([]), restoreCandles: () => controller.setCandles(candles), setPaneHeight: (id, height) => scene.host.setPaneHeight(id, height),
+            }
+            scene.cleanup = () => { unsubscribe(); controller.stop(); scene.markersPlugin.detach(); analysisHost.dispose(); chart.remove(); if (window.__vizLiquidationPreview) delete window.__vizLiquidationPreview }
+          })
+          return () => { disposed = true; observer?.disconnect(); sceneRef.current?.cleanup?.(); sceneRef.current = null }
+        }, [])
+        useEffect(() => { const scene = sceneRef.current; if (scene && snapshot) { scene.ui = ui; applyScene(scene, snapshot, ui) } }, [snapshot, ui])
+        useEffect(() => { const scene = sceneRef.current; if (!scene) return; document.documentElement.dataset.theme = theme; document.documentElement.classList.toggle('dark', theme !== 'cream'); refreshColors(scene) }, [theme])
+        const statuses = snapshot?.statuses ?? [], stats = sceneRef.current?.connector.stats() ?? { subscriptions: 0, unsubscribes: 0, connected: false }
+        const items = snapshot ? [{ id: snapshot.aggregated.attachment.id, label: 'Aggregated Liquidations', placement: 'pane', visible: ui.aggregatedVisible, paneOrder: ui.paneOrder, seriesCount: snapshot.aggregated.series.length }, { id: snapshot.eventMarks.attachment.id, label: 'Liquidation Event Marks', placement: 'overlay', visible: ui.marksVisible, seriesCount: snapshot.eventMarks.marks.length }] : []
+        const toggle = (id, visible) => updateUi(id === snapshot.aggregated.attachment.id ? { aggregatedVisible: visible } : { marksVisible: visible })
+        const movePane = (id, direction) => { if (!snapshot || id !== snapshot.aggregated.attachment.id) return; const current = { ...snapshot.aggregated, attachment: { ...snapshot.aggregated.attachment, paneOrder: ui.paneOrder } }; updateUi({ paneOrder: movePaneLayer([current], id, direction)[0]?.attachment.paneOrder ?? ui.paneOrder }) }
+        const emitAll = () => { for (const event of fixtureEvents) sceneRef.current?.connector.emit(event) }
+        const actions = [['emit', 'Emit liquidation events', emitAll], ['error', 'Emit stream error', () => sceneRef.current?.connector.fail('Preview fixture stream error.')], ['clear-candles', 'Clear candles', () => sceneRef.current?.controller.setCandles([])], ['restore-candles', 'Restore candles', () => sceneRef.current?.controller.setCandles(candles)]]
+        return h('div', { 'data-liquidation-preview': '', 'data-preview-theme': theme, className: 'min-h-screen bg-background p-4 text-foreground' },
+          h('p', { 'data-preview-status': '', className: 'mb-2 text-xs text-muted-foreground' }, 'Liquidation layers preview harness · native separate pane + price-pane markers · 7 themes · preview-only fixture through the shared Liquidations Engine'),
+          h('div', { className: 'mb-2 flex flex-wrap items-center gap-1 text-xs' }, ...actions.map(([action, label, onClick]) => h('button', { key: action, type: 'button', 'data-preview-action': action, className: BTN, onClick }, label)), ...THEMES.map((name) => h('button', { key: name, type: 'button', 'data-theme-option': name, 'aria-pressed': theme === name, className: BTN, onClick: () => setTheme(name) }, name))),
+          h('div', { className: 'relative mb-2 overflow-hidden rounded-sm border border-border', style: { height: '540px', backgroundColor: 'var(--chart-background)' } }, h('div', { ref: hostRef, 'data-liquidation-chart': '', style: { width: '100%', height: '100%' } }), h(LayerSurface, { items, onToggle: toggle, onMove: movePane, onRemove: (id) => toggle(id, false) })),
+          h('aside', { 'data-liquidation-status-panel': '', 'data-liquidation-subscriptions': String(stats.subscriptions), 'data-liquidation-connected': String(stats.connected), 'data-preview-panes': JSON.stringify(sceneRef.current?.host.panes() ?? []), 'data-preview-markers': String(snapshot?.eventMarks.marks.length ?? 0), className: 'flex flex-wrap gap-3 text-[0.7rem]' },
+            ...statuses.map((status) => h('div', { key: status.id, 'data-liquidation-status': status.id, 'data-status': status.status, className: 'min-w-56 rounded-sm border border-border p-2' },
+              h('p', { className: 'font-medium' }, status.label), h('p', { 'data-status-source': '', className: 'text-muted-foreground' }, `${status.source.connectorId} · ${status.source.dataType} · ${status.source.instrument}`), h('p', { 'data-status-state': '', className: 'text-muted-foreground' }, `status: ${status.status}${status.message ? ` — ${status.message}` : ''}`), h('p', { 'data-status-counts': '', className: 'text-muted-foreground' }, `events ${status.eventCount} · points ${status.pointCount} · skipped ${status.skippedCount}`)))))
+      }
+      createRoot(document.getElementById('root')).render(h(StrictMode, null, h(Preview)))
+      requestAnimationFrame(() => { document.documentElement.dataset.previewReady = 'true' })
+    </script>
+  </body>
+</html>
