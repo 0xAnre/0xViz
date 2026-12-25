@@ -24,6 +24,7 @@ export type {
   Drawing, DrawingHandle, DrawingOperations, DrawingPoint, DrawingRecord, DrawingSelection, DrawingTool,
 } from './drawing.ts'
 export { DRAWING_RECORD_VERSION } from './drawing.ts'
+export type { FundingRate } from './fundingRate.ts'
 export type {
   Indicator, IndicatorCalculation, IndicatorInput, IndicatorOutput,
   IndicatorParameterDefinition, IndicatorParameters, IndicatorValue,
@@ -40,5 +41,7 @@ export type {
   ModuleType,
   ToolMetadata,
 } from './module.ts'
+export type { OpenInterest } from './openInterest.ts'
+export type { PolymarketInstrument, PolymarketMarket } from './polymarket.ts'
 export type { Tool, ToolSize, ToolViewProps } from './tool.ts'
 export type { Trade, TradeSide } from './trades.ts'
