@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import type { Tool } from '@/contracts/index.ts'
 import { CandlestickChartTool } from '@/tools/candlestick/CandlestickChartTool'
 import { KpiCardTool } from '@/tools/kpi-card/KpiCardTool'
+import { TradesTableTool } from '@/tools/trades-table/TradesTableTool'
 import { CompatibilityWarning } from '@/ui/compatibility'
 import { devPreviewRequirements } from '@/ui/compatibility/devPreview'
 import { validateCompatibility, type ModuleRequirement } from '@/workspace/validation/validator'
@@ -12,7 +13,7 @@ export const CONTAINER_DRAG_HANDLE_CLASS = 'container-drag-handle'
 /** Selector RGL cancels drags on: the close action must not start a drag. */
 export const CONTAINER_CLOSE_CLASS = 'container-close'
 /** Tools hosted by Container; Canvas's manual Tool choice creates a Container titled with the Tool's display name. */
-export const HOSTED_TOOLS: readonly Tool[] = [KpiCardTool, CandlestickChartTool]
+export const HOSTED_TOOLS: readonly Tool[] = [TradesTableTool, KpiCardTool, CandlestickChartTool]
 
 export interface ContainerProps {
   id: string

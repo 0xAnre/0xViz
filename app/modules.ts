@@ -17,6 +17,9 @@ const CANDLESTICK_CHART: ToolMetadata = {
   capabilities: [{ dataType: 'candles', instruments: ['BTCUSDT'] }],
 }
 
+/** Metadata for the Trades Table Tool; no Tool implementation is imported here. */
+const TRADES_TABLE: ToolMetadata = { id: 'trades-table', displayName: 'Trades Table', type: 'tool', version: '0.1.0', author: '0xViz', capabilities: [{ dataType: 'trades', instruments: ['BTCUSDT'] }] }
+
 /** Metadata for the Binance USD-M Connector; no Connector implementation is imported here. */
 const BINANCE_USDM: ConnectorMetadata = {
   id: 'binance-usdm',
@@ -31,7 +34,7 @@ const BINANCE_USDM: ConnectorMetadata = {
  * Single explicit static registration table. Records are plain metadata; later
  * slices attach Tool and Connector implementations under these stable IDs.
  */
-export const MODULE_METADATA: readonly ModuleMetadata[] = [KPI_CARD, CANDLESTICK_CHART, BINANCE_USDM]
+export const MODULE_METADATA: readonly ModuleMetadata[] = [KPI_CARD, CANDLESTICK_CHART, BINANCE_USDM, TRADES_TABLE]
 
 /** Static metadata-only registry used by the application. */
 export const moduleRegistry = createModuleRegistry(MODULE_METADATA)

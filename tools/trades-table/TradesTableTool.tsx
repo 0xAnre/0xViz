@@ -1,0 +1,97 @@
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+import type { Tool, ToolViewProps } from '../../contracts/index.ts'
+import { moduleRegistry } from '../../app/modules.ts'
+import { TradesTable } from '../../ui/trades-table/TradesTable.tsx'
+import { tradesEngine } from '../kpi-card/KpiCardTool.tsx'
+import {
+  EMPTY_TRADES_TABLE_SELECTION, EMPTY_TRADES_TABLE_STATE, LOADING_TRADES_TABLE_STATE, TRADES_TABLE_ID, TRADES_TABLE_MENU_REASONS, TRADES_TABLE_NAME,
+  TRADES_TABLE_STATUS_LABELS, TRADES_TABLE_STATUS_MESSAGES, TRADES_TABLE_SUPPORTED_DATA, TRADES_TABLE_VALUE_LABEL, applyTradesTableSelection,
+  createTradesTableDelivery, toTradesTableRows, tradesTableConnectorOptions, tradesTableDataTypeOptions, tradesTableInstrumentOptions, tradesTableMenuAvailability,
+  tradesTableRequestKey, tradesTableSelectionRequest, tradesTableValueOptions, type TradesTableOption, type TradesTableSelection,
+  type TradesTableSelectionField, type TradesTableState, type TradesTableStatus,
+} from './tradesTableModel.ts'
+interface TradesTableWidgetState { readonly selection: TradesTableSelection }
+const EMPTY_WIDGET_STATE: TradesTableWidgetState = Object.freeze({ selection: EMPTY_TRADES_TABLE_SELECTION })
+const widgetStates = new Map<string, TradesTableWidgetState>()
+const widgetListeners = new Map<string, Set<() => void>>()
+function writeWidgetState(instanceId: string, state: TradesTableWidgetState): void {
+  widgetStates.set(instanceId, state)
+  for (const listener of widgetListeners.get(instanceId) ?? []) listener()
+}
+function useTradesTableWidgetState(instanceId: string) {
+  const subscribe = useCallback((listener: () => void) => {
+    const listeners = widgetListeners.get(instanceId) ?? new Set<() => void>()
+    listeners.add(listener); widgetListeners.set(instanceId, listeners)
+    return () => { listeners.delete(listener); if (listeners.size === 0) widgetListeners.delete(instanceId) }
+  }, [instanceId])
+  const state = useSyncExternalStore(subscribe, () => widgetStates.get(instanceId) ?? EMPTY_WIDGET_STATE, () => EMPTY_WIDGET_STATE)
+  const update = useCallback((change: (current: TradesTableWidgetState) => TradesTableWidgetState) => {
+    writeWidgetState(instanceId, change(widgetStates.get(instanceId) ?? EMPTY_WIDGET_STATE))
+  }, [instanceId])
+  return [state, update] as const
+}
+const MENU_CLASS = 'h-5 max-w-[8.5rem] min-w-0 rounded-sm border border-border bg-popover px-1 text-[0.65rem] text-popover-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-40'
+const STATUS_DOTS: Readonly<Record<TradesTableStatus, string>> = { empty: 'bg-muted-foreground', loading: 'bg-chart-2', live: 'bg-up', error: 'bg-down' }
+const stopDrag = (event: { stopPropagation(): void }): void => event.stopPropagation()
+function TradesTableSelect({ menu, label, value, disabled, onChange, options, placeholder, title }: { menu: string; label: string; value: string; disabled?: boolean; onChange: (value: string) => void; options: readonly TradesTableOption[]; placeholder?: string; title?: string }) {
+  return (
+    <select aria-label={label} data-trades-table-menu={menu} title={title ?? label} className={MENU_CLASS} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)}>
+      {placeholder !== undefined && <option value="">{placeholder}</option>}
+      {options.map((option) => <option key={option.value} value={option.value} disabled={option.disabled} title={option.reason}>{option.disabled ? `${option.label} — ${option.reason}` : option.label}</option>)}
+    </select>
+  )
+}
+export function TradesTableHeader({ instanceId }: ToolViewProps) {
+  const [state, update] = useTradesTableWidgetState(instanceId)
+  const { selection } = state
+  const availability = tradesTableMenuAvailability(selection)
+  const select = (field: TradesTableSelectionField, value: string) => update((current) => ({ ...current, selection: applyTradesTableSelection(current.selection, field, value) }))
+  return (
+    <div data-trades-table-controls="" className="flex min-w-0 flex-wrap items-center gap-1" onMouseDown={stopDrag} onTouchStart={stopDrag} onPointerDown={stopDrag}>
+      <TradesTableSelect menu="connector" label="Connector" placeholder="Connector" value={selection.connectorId} disabled={!availability.connector} title={availability.connector ? 'Connector' : TRADES_TABLE_MENU_REASONS.connector} onChange={(value) => select('connectorId', value)} options={tradesTableConnectorOptions(moduleRegistry)} />
+      <TradesTableSelect menu="instrument" label="Instrument" placeholder="Instrument" value={selection.instrument} disabled={!availability.instrument} title={availability.instrument ? 'Instrument' : TRADES_TABLE_MENU_REASONS.instrument} onChange={(value) => select('instrument', value)} options={tradesTableInstrumentOptions(moduleRegistry, selection.connectorId)} />
+      <TradesTableSelect menu="data-type" label="Data type" placeholder="Data type" value={selection.dataType} disabled={!availability.dataType} title={availability.dataType ? 'Data type' : TRADES_TABLE_MENU_REASONS.dataType} onChange={(value) => select('dataType', value)} options={tradesTableDataTypeOptions(moduleRegistry, selection.connectorId, selection.instrument)} />
+      <TradesTableSelect menu="value" label="Value" placeholder="Value" value={selection.value} disabled={!availability.value} title={availability.value ? 'Value' : TRADES_TABLE_MENU_REASONS.value} onChange={(value) => select('value', value)} options={tradesTableValueOptions(availability)} />
+    </div>
+  )
+}
+export function TradesTableBody({ instanceId }: ToolViewProps) {
+  const [state] = useTradesTableWidgetState(instanceId)
+  const { selection } = state
+  const request = tradesTableSelectionRequest(selection)
+  const requestKey = tradesTableRequestKey(request)
+  const [tableState, setTableState] = useState<TradesTableState>(EMPTY_TRADES_TABLE_STATE)
+  useEffect(() => {
+    if (!request) { setTableState(EMPTY_TRADES_TABLE_STATE); return }
+    setTableState(LOADING_TRADES_TABLE_STATE)
+    const delivery = createTradesTableDelivery({ onState: setTableState })
+    const subscription = tradesEngine.subscribeTrades(request, {
+      onTrade: (trade) => delivery.push(trade),
+      onError: (error) => delivery.error(error),
+    })
+    return () => { delivery.dispose(); subscription.unsubscribe() }
+  }, [requestKey])
+  const { status, rows } = tableState
+  const viewRows = toTradesTableRows(rows)
+  const message = status === 'error' ? (tableState.message ?? TRADES_TABLE_STATUS_MESSAGES.error) : TRADES_TABLE_STATUS_MESSAGES[status]
+  return (
+    <div data-trades-table-tool="" data-trades-table-status={status} data-trades-table-rows={String(rows.length)} data-trades-table-instrument={selection.instrument} className="flex h-full min-h-0 flex-col gap-1">
+      {viewRows.length > 0 && <TradesTable rows={viewRows} label={`Latest live ${selection.instrument || 'Trades'} Trades`} />}
+      {message && <p data-trades-table-message="" role="status" className="rounded-sm bg-muted/60 px-2 py-1 text-xs text-muted-foreground">{message}</p>}
+      <footer className="flex shrink-0 items-center justify-between gap-2 text-[0.6rem] leading-tight text-muted-foreground">
+        <span data-trades-table-status-label="" role="status" className="inline-flex items-center gap-1">
+          <span aria-hidden="true" className={`inline-block size-1.5 rounded-full ${STATUS_DOTS[status]}`} />
+          {TRADES_TABLE_STATUS_LABELS[status]}{status === 'error' && tableState.message ? `: ${tableState.message}` : ''}
+        </span>
+        {selection.instrument && <span data-trades-table-series-label="">{selection.instrument} · Trades · {TRADES_TABLE_VALUE_LABEL}</span>}
+      </footer>
+    </div>
+  )
+}
+export const TradesTableTool: Tool = {
+  identity: { id: TRADES_TABLE_ID, displayName: TRADES_TABLE_NAME, version: '0.1.0', author: '0xViz' },
+  defaultSize: { w: 12, h: 18 },
+  supportedData: TRADES_TABLE_SUPPORTED_DATA,
+  header: TradesTableHeader,
+  body: TradesTableBody,
+}
