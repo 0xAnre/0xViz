@@ -21,6 +21,8 @@ export type {
   LiquidationsSubscription,
   OrderBookListener,
   OrderBookSubscription,
+  PriceLevelsListener,
+  PriceLevelsSubscription,
   TradesListener,
   TradesSubscription,
 } from './connector.ts'
@@ -49,5 +51,6 @@ export type {
 export type { OpenInterest } from './openInterest.ts'
 export type { OrderBook, OrderBookCapability, OrderBookLevel } from './orderBook.ts'
 export type { PolymarketInstrument, PolymarketMarket } from './polymarket.ts'
+export type { PriceLevel, PriceLevelProfile, PriceLevelSide, PriceLevelsCapability, PriceLevelsSnapshot } from './priceLevels.ts'
 export type { Tool, ToolSize, ToolViewProps } from './tool.ts'
 export type { Trade, TradeSide } from './trades.ts'
