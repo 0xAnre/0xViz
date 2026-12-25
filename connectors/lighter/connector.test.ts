@@ -29,7 +29,7 @@ const expectedLiquidation: Liquidation = { timestamp: T0, venue: 'lighter', symb
 const expectedLiquidationNext: Liquidation = { ...expectedLiquidation, timestamp: T0 + 100, side: 'short', price: 41_900, quantity: 1, notional: 41_900 }
 
 type Step = { type: 'value'; value: unknown } | { type: 'error'; error: unknown } | { type: 'pending' }
-function fakeExchange(steps: readonly Step[] = [], unwatchGate?: () => Promise<unknown> | unknown) {
+function fakeExchange(steps: readonly Step[] = [], unwatchGate?: () => Promise<unknown> | unknown, options: { omitUnWatchTrades?: boolean; omitUnWatchLiquidations?: boolean } = {}) {
   const watched: string[] = [], unwatched: string[] = [], pending: Array<(value: unknown) => void> = []
   let watchCalls = 0, closeCalls = 0
   const next = (kind: string, symbol: string): Promise<unknown> => {
@@ -45,11 +45,11 @@ function fakeExchange(steps: readonly Step[] = [], unwatchGate?: () => Promise<u
   }
   const client: LighterMarketExchange = {
     watchTrades(symbol) { return next('trades', symbol) as Promise<readonly unknown[]> },
-    unWatchTrades(symbol) { return unsub('trades', symbol) },
+    ...(options.omitUnWatchTrades ? {} : { unWatchTrades(symbol: string) { return unsub('trades', symbol) } }),
     watchOrderBook(symbol) { return next('book', symbol) },
     unWatchOrderBook(symbol) { return unsub('book', symbol) },
     watchLiquidations(symbol) { return next('liquidations', symbol) as Promise<readonly unknown[]> },
-    unWatchLiquidations(symbol) { return unsub('liquidations', symbol) },
+    ...(options.omitUnWatchLiquidations ? {} : { unWatchLiquidations(symbol: string) { return unsub('liquidations', symbol) } }),
     close() { closeCalls += 1; for (const resolve of pending.splice(0)) resolve(undefined); return Promise.resolve() },
   }
   return { client, watched, unwatched, get closeCalls() { return closeCalls } }
@@ -153,6 +153,45 @@ async function lifecycleCheck(): Promise<void> {
     gate.resolve(); await tick()
     equal(fake.closeCalls, 1, 'close runs once after unWatch settles'); same(delivered, [expectedBook], 'no order book is delivered after unsubscribe')
   }
+  {
+    const gate = deferred<void>(), fake = fakeExchange([{ type: 'value', value: [rawLiquidation] }, { type: 'pending' }], () => gate.promise, { omitUnWatchLiquidations: true }), delivered: Liquidation[] = [], gotLiquidation = deferred<void>()
+    const subscription = createLighterConnector({ createMarketExchange: () => Promise.resolve(fake.client), reconnectDelayMs: () => 0 }).subscribeLiquidations('BTCUSDT', { onLiquidation(liquidation) { delivered.push(liquidation); gotLiquidation.resolve() } })
+    await gotLiquidation.promise
+    subscription.unsubscribe(); subscription.unsubscribe()
+    same(fake.unwatched, ['trades:BTC/USDC:USDC'], 'Liquidations teardown falls back to unWatchTrades when unWatchLiquidations is absent'); equal(fake.closeCalls, 0, 'fallback close waits for unWatchTrades to settle')
+    gate.resolve(); await tick()
+    equal(fake.closeCalls, 1, 'fallback teardown closes the client once after unWatchTrades settles'); same(delivered, [expectedLiquidation], 'liquidation is delivered before fallback teardown')
+  }
+  {
+    const fake = fakeExchange([{ type: 'value', value: [rawLiquidation] }, { type: 'pending' }], undefined, { omitUnWatchLiquidations: true, omitUnWatchTrades: true }), delivered: Liquidation[] = [], gotLiquidation = deferred<void>()
+    const subscription = createLighterConnector({ createMarketExchange: () => Promise.resolve(fake.client), reconnectDelayMs: () => 0 }).subscribeLiquidations('BTCUSDT', { onLiquidation(liquidation) { delivered.push(liquidation); gotLiquidation.resolve() } })
+    await gotLiquidation.promise
+    subscription.unsubscribe(); await tick()
+    same(fake.unwatched, [], 'Liquidations teardown skips unWatch when neither unWatchLiquidations nor unWatchTrades exists'); same(delivered, [expectedLiquidation], 'liquidation is delivered when no unWatch method exists'); equal(fake.closeCalls, 1, 'client still closes once when no unWatch method exists')
+  }
+}
+
+async function selfUnsubscriptionCheck(): Promise<void> {
+  {
+    const fake = fakeExchange([{ type: 'value', value: [rawTrade, rawTradeNext] }, { type: 'pending' }]), delivered: Trade[] = [], first = deferred<void>()
+    const subscription = createLighterConnector({ createMarketExchange: () => Promise.resolve(fake.client), reconnectDelayMs: () => 0 }).subscribeTrades('BTCUSDT', { onTrade(trade) { delivered.push(trade); subscription.unsubscribe(); first.resolve() } })
+    await first.promise; await tick(); await tick()
+    same(delivered, [expectedTrade], 'unsubscribing inside onTrade stops delivery of the second trade in the same batch')
+    same(fake.unwatched, ['trades:BTC/USDC:USDC'], 'self-unsubscription sends one unWatchTrades')
+    equal(fake.closeCalls, 1, 'self-unsubscription closes the Trades client once')
+    subscription.unsubscribe(); await tick()
+    same(fake.unwatched, ['trades:BTC/USDC:USDC'], 'repeated unsubscribe after self-unsubscription sends no second unWatchTrades'); equal(fake.closeCalls, 1, 'repeated unsubscribe after self-unsubscription does not close again')
+  }
+  {
+    const fake = fakeExchange([{ type: 'value', value: [rawLiquidation, rawLiquidationNext] }, { type: 'pending' }]), delivered: Liquidation[] = [], first = deferred<void>()
+    const subscription = createLighterConnector({ createMarketExchange: () => Promise.resolve(fake.client), reconnectDelayMs: () => 0 }).subscribeLiquidations('BTCUSDT', { onLiquidation(liquidation) { delivered.push(liquidation); subscription.unsubscribe(); first.resolve() } })
+    await first.promise; await tick(); await tick()
+    same(delivered, [expectedLiquidation], 'unsubscribing inside onLiquidation stops delivery of the second liquidation in the same batch')
+    same(fake.unwatched, ['liquidations:BTC/USDC:USDC'], 'self-unsubscription sends one unWatchLiquidations')
+    equal(fake.closeCalls, 1, 'self-unsubscription closes the Liquidations client once')
+    subscription.unsubscribe(); await tick()
+    same(fake.unwatched, ['liquidations:BTC/USDC:USDC'], 'repeated unsubscribe after self-unsubscription sends no second unWatchLiquidations'); equal(fake.closeCalls, 1, 'repeated unsubscribe after self-unsubscription does not close Liquidations again')
+  }
 }
 
 async function engineSharingCheck(): Promise<void> {
@@ -191,5 +230,5 @@ async function engineSharingCheck(): Promise<void> {
   }
 }
 
-await metadataAndNormalisationCheck(); await streamCheck(); await lifecycleCheck(); await engineSharingCheck()
+await metadataAndNormalisationCheck(); await streamCheck(); await lifecycleCheck(); await selfUnsubscriptionCheck(); await engineSharingCheck()
 console.log(`PASS: lighter connector checks (${checks} assertions)`)

@@ -90,7 +90,7 @@ function subscribeMarketStream<TListener extends { onError?(error: unknown): voi
       try {
         client = await createExchange(); if (!active) break
         activeClient = client; started = true
-        while (active) { const raw = await watch(client); if (!active) break; attempt = 0; for (const payload of normalise(raw)) { try { notify(listener, payload) } catch (error) { notifyError(error) } } }
+        while (active) { const raw = await watch(client); if (!active) break; attempt = 0; for (const payload of normalise(raw)) { if (!active) break; try { notify(listener, payload) } catch (error) { notifyError(error) } } }
       } catch (error) { if (active) notifyError(error) } finally {
         if (client) { if (activeClient === client) activeClient = undefined; if (!active && started) await stopClient(client); else await closeClient(client) }
       }
