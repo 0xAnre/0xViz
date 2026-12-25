@@ -49,7 +49,16 @@ const defaultReconnectDelayMs = (attempt: number): number => Math.min(30_000, 10
 async function defaultCreateExchange(): Promise<BinanceUsdmExchange> {
   const module = await import('ccxt/pro/binanceusdm.js')
   const BinanceUsdm = module.default as unknown as new (config?: Record<string, unknown>) => BinanceUsdmExchange
-  return new BinanceUsdm({ enableRateLimit: true })
+  const exchange = new BinanceUsdm({ enableRateLimit: true })
+  const unwatch = exchange.unWatchOHLCV?.bind(exchange), closeExchange = exchange.close?.bind(exchange)
+  let pendingUnwatch: Promise<unknown> | undefined
+  // CCXT's async unWatch sends after close() otherwise; settle unsubscribe first (bounded fallback).
+  if (unwatch) exchange.unWatchOHLCV = (symbol, timeframe) => (pendingUnwatch = Promise.resolve(unwatch(symbol, timeframe)).catch(() => {}))
+  if (closeExchange) exchange.close = async () => {
+    if (pendingUnwatch) await Promise.race([pendingUnwatch, new Promise((resolve) => setTimeout(resolve, 1000))])
+    return closeExchange()
+  }
+  return exchange
 }
 
 function positiveNumber(value: unknown): number | null {
