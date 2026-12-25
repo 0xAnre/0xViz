@@ -13,8 +13,8 @@ import {
   type KpiCardSelection, type KpiCardSelectionField, type KpiCardStatus, type KpiOption, type KpiSeriesState,
 } from './kpiCardModel.ts'
 
-/** One shared Trades engine; the lazy-CCXT connector opens no exchange connection until the first selection. */
-const tradesEngine = createTradesEngine([createBinanceUsdmConnector()])
+/** One shared Trades engine shared by the KPI Card and Trades Table; the lazy-CCXT connector opens no exchange connection until the first selection. */
+export const tradesEngine = createTradesEngine([createBinanceUsdmConnector()])
 
 interface KpiWidgetState { readonly selection: KpiCardSelection; readonly variant: SparklineVariant }
 const EMPTY_WIDGET_STATE: KpiWidgetState = Object.freeze({ selection: EMPTY_KPI_CARD_SELECTION, variant: DEFAULT_SPARKLINE_VARIANT })
