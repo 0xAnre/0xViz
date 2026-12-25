@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en" data-theme="neutral" class="dark" style="color-scheme: dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:," />
+    <title>0xViz anchored VWAP drawing preview harness</title>
+    <script>
+      window.__vizPreviewErrors = [];
+      addEventListener('error', (event) => window.__vizPreviewErrors.push(String(event.message || event.error || 'error')));
+      addEventListener('unhandledrejection', (event) => window.__vizPreviewErrors.push(String(event.reason || 'unhandledrejection')));
+    </script>
+  </head>
+  <body>
+    <main id="root"></main>
+    <!-- Non-shipped local preview only (Vite dev URL /tools/drawings/anchored-vwap/preview.html); never imported by app/. -->
+    <script type="module">
+      import '/app/app.css'
+      import { chartColors } from '/tools/candlestick/chartModel.ts'
+      import { connectDrawingHost, createDrawingStore, createDrawingToolRegistry, drawingRenderPlan } from '/tools/drawings/index.ts'
+      import { anchoredVwapOutput, anchoredVwapStyles, anchoredVwapTool, hitTestAnchoredVwap } from '/tools/drawings/anchored-vwap/index.ts'
+      import { ANCHORED_VWAP_FIXTURE } from '/tools/drawings/anchored-vwap/referenceFixture.ts'
+
+      const fixture = ANCHORED_VWAP_FIXTURE, candles = fixture.candles, NS = 'http://www.w3.org/2000/svg', root = document.getElementById('root'), buttonClass = 'rounded-sm border border-border bg-secondary px-1.5 py-0.5'
+      root.className = 'min-h-screen bg-background p-3 text-foreground'
+      root.innerHTML = `<p data-preview-status="" class="mb-2 text-xs text-muted-foreground">Anchored VWAP preview harness - deterministic 12-candle fixture - pick anchor, drag handle, edit settings/flags, save/restore</p>
+        <div data-preview-controls="" class="mb-2 flex flex-wrap items-center gap-1 text-[0.65rem]">
+          <button type="button" data-action="tool" class="${buttonClass}">Pick anchor</button><button type="button" data-action="delete" class="${buttonClass}">Delete</button><button type="button" data-action="save" class="${buttonClass}">Save</button><button type="button" data-action="restore" class="${buttonClass}">Restore</button>
+          <label>Color <select data-setting="color"><option>var(--chart-drawing)</option><option>var(--chart-accent)</option><option>var(--chart-1)</option><option>var(--up)</option></select></label> <label>Band <select data-setting="bandColor"><option>var(--chart-accent)</option><option>var(--chart-2)</option><option>var(--chart-1)</option><option>#123456</option></select></label>
+          <label>Mult <input data-setting="bandMultiplier" data-number="" type="number" min="0" step="0.5" value="1" class="w-14 rounded-sm border border-border bg-popover px-1" /></label> <label>Width <select data-setting="width" data-number=""><option>1</option><option selected>2</option><option>3</option><option>4</option></select></label> <label>Opacity <input data-setting="opacity" data-number="" type="number" min="0" max="1" step="0.1" value="1" class="w-12 rounded-sm border border-border bg-popover px-1" /></label>
+          <label><input type="checkbox" data-setting="showBands" checked />Bands</label> <label><input type="checkbox" data-flag="visible" checked />Visible</label> <label><input type="checkbox" data-flag="locked" />Locked</label> <label>Theme <select data-theme-picker=""><option>neutral</option><option>stone</option><option>black</option><option>cream</option></select></label>
+        </div>
+        <svg data-chart="" viewBox="0 0 940 420" width="940" height="420" class="block max-w-full rounded-sm border border-border" style="background-color: var(--chart-background); touch-action: none"></svg>
+        <pre data-state="" class="mt-2 max-h-24 overflow-auto text-[0.55rem] text-muted-foreground"></pre>`
+      const svg = root.querySelector('[data-chart]'), pre = root.querySelector('[data-state]'), controls = root.querySelector('[data-preview-controls]'), candlesLayer = document.createElementNS(NS, 'g'), drawingsLayer = document.createElementNS(NS, 'g'); svg.append(candlesLayer, drawingsLayer)
+      const element = (name, attributes = {}) => { const node = document.createElementNS(NS, name); for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, String(value)); return node }
+      const X0 = 70, STEP = 70, TOP = 30, HEIGHT = 360, MIN_PRICE = 41800, MAX_PRICE = 45700
+      const xForIndex = (index) => X0 + (index + 0.5) * STEP, yForPrice = (price) => TOP + ((MAX_PRICE - price) / (MAX_PRICE - MIN_PRICE)) * HEIGHT, priceForY = (y) => MAX_PRICE - ((y - TOP) / HEIGHT) * (MAX_PRICE - MIN_PRICE)
+      const indexForTime = (time) => { let best = 0; for (let index = 1; index < candles.length; index += 1) if (Math.abs(candles[index].openTime - time) < Math.abs(candles[best].openTime - time)) best = index; return best }
+      const toPoint = (x, y) => x >= X0 && x <= X0 + candles.length * STEP && y >= TOP && y <= TOP + HEIGHT ? { time: candles[Math.min(candles.length - 1, Math.max(0, Math.round((x - X0) / STEP - 0.5)))].openTime, price: priceForY(y) } : undefined
+      const toPixel = (point) => ({ x: xForIndex(indexForTime(point.time)), y: yForPrice(point.price) })
+      const readColors = () => { const style = getComputedStyle(document.documentElement), token = (name) => style.getPropertyValue(name); return chartColors({ background: token('--chart-background'), foreground: token('--foreground'), mutedForeground: token('--muted-foreground'), up: token('--up'), down: token('--down'), series: [1, 2, 3, 4, 5].map((index) => token(`--chart-${index}`)) }) }
+      const registry = createDrawingToolRegistry([anchoredVwapTool]), store = createDrawingStore(registry), state = () => store.state()
+      let activeTool, onCreated, anchors = [], sequence = 0, drag; const clickListeners = new Set()
+      const host = { toPoint, toPixel, onClick(listener) { clickListeners.add(listener); return () => clickListeners.delete(listener) }, setActiveTool(tool, created) { activeTool = tool; onCreated = created; anchors = [] } }
+      connectDrawingHost(host, store)
+      const syncControls = (selected) => {
+        controls.querySelector('[data-action="tool"]').dataset.active = state().activeToolId === anchoredVwapTool.identity.id ? 'true' : 'false'
+        for (const control of controls.querySelectorAll('[data-setting]')) { const key = control.getAttribute('data-setting'), value = selected ? selected.settings[key] : undefined; if (control.type === 'checkbox') control.checked = key === 'showBands' ? selected?.settings.showBands !== false : Boolean(value); else if (value !== undefined) control.value = String(value) }
+        controls.querySelector('[data-flag="visible"]').checked = selected ? selected.visible : true; controls.querySelector('[data-flag="locked"]').checked = selected ? selected.locked : false
+      }
+      const draw = () => {
+        const current = state(), colors = readColors(), selected = current.drawings.find((drawing) => drawing.id === current.selection?.drawingId)
+        Object.assign(svg.dataset, { drawings: String(current.drawings.length), selection: current.selection?.drawingId ?? '', activeTool: current.activeToolId }); candlesLayer.innerHTML = ''
+        for (const [index, candle] of candles.entries()) { const x = xForIndex(index); candlesLayer.append(element('line', { x1: x, x2: x, y1: yForPrice(candle.high), y2: yForPrice(candle.low), stroke: colors.labelText, 'stroke-width': 1 }), element('line', { x1: x - 16, x2: x + 16, y1: yForPrice(candle.close), y2: yForPrice(candle.close), stroke: colors.up, 'stroke-width': 3 })) }
+        drawingsLayer.innerHTML = ''
+        for (const item of drawingRenderPlan(current.drawings, current.selection, registry, colors)) {
+          const { drawing, handles } = item, styles = anchoredVwapStyles(drawing, colors), output = anchoredVwapOutput(drawing, candles)
+          const group = element('g', { 'data-drawing': drawing.id, 'data-line-color': styles.line.color, 'data-band-color': styles.bands?.color ?? '', 'data-line-width': styles.line.lineWidth, 'data-line-opacity': styles.line.opacity, 'data-band-opacity': styles.bands?.opacity ?? '', 'data-vwap-first': output.series[0].points[0]?.value ?? '', 'data-vwap-last': output.series[0].points.at(-1)?.value ?? '', 'data-point-count': output.series[0].points.length })
+          for (const series of output.series) {
+            const style = series.key === 'vwap' ? styles.line : styles.bands; if (!style) continue
+            group.append(element('polyline', { 'data-series': series.key, 'data-color': style.color, 'data-line-width': style.lineWidth, 'data-opacity': style.opacity, points: series.points.map((point) => `${xForIndex(indexForTime(point.time)).toFixed(1)},${yForPrice(point.value).toFixed(1)}`).join(' '), fill: 'none', stroke: style.color, 'stroke-width': style.lineWidth, 'stroke-opacity': style.opacity, 'stroke-linejoin': 'round' }))
+          }
+          for (const handle of handles) { const pixel = toPixel(handle.point); group.append(element('circle', { 'data-handle': handle.id, 'data-time': handle.point.time, 'data-price': handle.point.price, cx: pixel.x, cy: pixel.y, r: 6, fill: colors.background === 'transparent' ? '#111111' : colors.background, stroke: styles.line.color, 'stroke-width': 2 })) }
+          drawingsLayer.append(group)
+        }
+        syncControls(selected)
+        pre.textContent = JSON.stringify({ drawings: current.drawings.map(({ id, points, settings, visible, locked }) => ({ id, points, settings, visible, locked })), selection: current.selection ?? null, activeToolId: current.activeToolId })
+        document.documentElement.dataset.previewReady = 'true'
+      }
+      controls.addEventListener('change', (event) => {
+        const target = event.target; if (!(target instanceof HTMLInputElement || target instanceof HTMLSelectElement)) return
+        if (target.matches('[data-theme-picker]')) { document.documentElement.dataset.theme = target.value; draw(); return }
+        const current = state(), drawing = current.drawings.find((item) => item.id === current.selection?.drawingId), setting = target.getAttribute('data-setting'), flag = target.getAttribute('data-flag')
+        if (!drawing) return
+        if (setting) { const value = target instanceof HTMLInputElement && target.type === 'checkbox' ? target.checked : target.hasAttribute('data-number') ? Number(target.value) : target.value; store.updateSettings(drawing.id, { ...drawing.settings, [setting]: value }) }
+        else if (flag === 'visible') store.setVisible(drawing.id, target.checked); else if (flag === 'locked') store.setLocked(drawing.id, target.checked)
+      })
+      controls.addEventListener('click', (event) => {
+        const target = event.target instanceof Element ? event.target.closest('[data-action]') : null; if (!target) return
+        const action = target.getAttribute('data-action'), current = state(), selectedId = current.selection?.drawingId
+        if (action === 'tool') store.setActiveTool(current.activeToolId === anchoredVwapTool.identity.id ? '' : anchoredVwapTool.identity.id)
+        else if (action === 'delete' && selectedId) store.delete(selectedId)
+        else if (action === 'save') localStorage.setItem('anchored-vwap-preview', JSON.stringify(store.persist(current.drawings)))
+        else if (action === 'restore') { const raw = localStorage.getItem('anchored-vwap-preview'); if (raw) store.hydrate(JSON.parse(raw)) }
+      })
+      const svgPoint = (event) => { const rect = svg.getBoundingClientRect(); return { x: (event.clientX - rect.left) * (940 / rect.width), y: (event.clientY - rect.top) * (420 / rect.height) } }
+      svg.addEventListener('pointerdown', (event) => {
+        const { x, y } = svgPoint(event), point = toPoint(x, y); if (!point) return
+        const handle = event.target instanceof Element ? event.target.closest('[data-handle]') : null
+        if (handle) { const drawingId = handle.closest('[data-drawing]')?.getAttribute('data-drawing'), handleId = handle.getAttribute('data-handle'); if (drawingId && handleId) { drag = { drawingId, handleId }; store.select({ drawingId, handleId }); event.preventDefault() } return }
+        for (const listener of clickListeners) listener(point)
+        if (activeTool) { anchors = [...anchors, point]; if (anchors.length >= activeTool.anchorCount) { const drawing = activeTool.create(`${activeTool.identity.id}-${++sequence}`, anchors, activeTool.defaultSettings); onCreated?.(drawing); anchors = [] } return }
+        const current = state(), hit = [...current.drawings].reverse().find((drawing) => drawing.visible && hitTestAnchoredVwap(drawing, candles, point, 45))
+        store.select(hit ? { drawingId: hit.id } : undefined)
+      })
+      window.addEventListener('pointermove', (event) => { if (!drag) return; const { x, y } = svgPoint(event), point = toPoint(x, y); if (point) store.edit(drag.drawingId, drag.handleId, point) }); window.addEventListener('pointerup', () => { drag = undefined })
+      store.subscribe(draw); draw()
+    </script>
+  </body>
+</html>
