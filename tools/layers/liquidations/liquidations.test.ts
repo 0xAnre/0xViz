@@ -38,6 +38,11 @@ const malformed = [liq(T0 + 1, 'long', 42_000, 0), { ...liq(T0 + 2), side: 'side
 same(aggregateLiquidations(malformed, MIN), { buckets: [], accepted: 0, skipped: 5 }, 'malformed events are skipped gracefully')
 same(aggregateLiquidations([liq(T0)], 0), { buckets: [], accepted: 0, skipped: 1 }, 'invalid intervals skip events without throwing')
 same(aggregateLiquidations([liq(T0)], MIN), { buckets: [{ time: T0, longNotional: 1_000, shortNotional: 0 }], accepted: 1, skipped: 0 }, 'exact interval boundary events enter that interval')
+const WEEK = TIMEFRAME_MS['1w'], MONDAY = Date.UTC(2024, 0, 1), weeklyCandles = [MONDAY - WEEK, MONDAY, MONDAY + WEEK].map((openTime) => ({ openTime })), weeklyEvents = [MONDAY - 1, MONDAY, MONDAY + WEEK - 1, MONDAY + WEEK].map((timestamp) => liq(timestamp, 'long', 42_000, 100)), weeklyAgg = aggregateLiquidations(weeklyEvents, WEEK)
+same(weeklyAgg, { buckets: [{ time: MONDAY - WEEK, longNotional: 100, shortNotional: 0 }, { time: MONDAY, longNotional: 200, shortNotional: 0 }, { time: MONDAY + WEEK, longNotional: 100, shortNotional: 0 }], accepted: 4, skipped: 0 }, 'weekly buckets open Monday 00:00 UTC across Sunday/Monday boundaries and sum per side')
+same(weeklyAgg.buckets.map((bucket) => bucket.time), weeklyCandles.map((candle) => candle.openTime), 'weekly bucket timestamps equal weekly candle openTime values')
+same(mapLiquidationEventMarks(weeklyEvents, weeklyCandles, WEEK).marks.map((mark) => mark.time), [MONDAY - WEEK, MONDAY, MONDAY, MONDAY + WEEK], 'weekly event marks and histogram buckets agree on the Monday-open containment grid')
+for (const timeframe of TIMEFRAMES) { const intervalMs = TIMEFRAME_MS[timeframe], openTime = timeframe === '1w' ? MONDAY : Math.floor(T0 / intervalMs) * intervalMs; eq(aggregateLiquidations([liq(openTime + 1)], intervalMs).buckets[0].time, openTime, `${timeframe} aggregation bucket timestamp matches its candle openTime`) }
 
 const candles = candleTimes(4)
 const marksInput = [liq(T0 + 2 * MIN + 45_000, 'long', 41_990, 100), liq(T0 + 10_000, 'short', 42_250, 100), liq(T0 + 2 * MIN + 30_000, 'short', 42_250, 100), liq(T0 + 4 * MIN - 1, 'long', 42_010, 100), liq(T0 - 1, 'long', 42_000, 100), liq(T0 + 4 * MIN, 'short', 42_100, 100)]
@@ -95,6 +100,14 @@ const badInterval = createLiquidationLayers({ engine, connectorId: 'fixture-a', 
 same([badInterval.snapshot().statuses[0].status, badInterval.snapshot().statuses[0].message], ['unavailable', 'Select a valid candle interval for liquidations.'], 'invalid interval reports unavailable')
 const unknown = createLiquidationLayers({ engine, connectorId: 'missing', instrument: 'BTCUSDT', intervalMs: MIN }); unknown.start()
 check(unknown.snapshot().statuses.every((status) => status.status === 'error' && status.message === 'Unknown connector "missing".'), 'engine subscription errors surface gracefully per layer'); unknown.stop()
+const evict = createLiquidationLayers({ engine, connectorId: 'fixture-a', instrument: 'BTCUSDT', intervalMs: MIN, candles, maxEvents: 2 }); evict.start()
+for (const [index, timestamp] of [T0, T0 + MIN, T0 + 2 * MIN].entries()) connector.emit(connector.subscriptions.length - 1, liq(timestamp, index === 0 ? 'long' : 'short', 42_000, 100 + index))
+same([evict.snapshot().statuses.map((status) => [status.eventCount, status.skippedCount]), evict.snapshot().buckets, evict.snapshot().eventMarks.marks], [[[2, 0], [2, 0]], [{ time: T0 + MIN, longNotional: 0, shortNotional: 101 }, { time: T0 + 2 * MIN, longNotional: 0, shortNotional: 102 }], [{ time: T0 + MIN, price: 42_000, side: 'short' }, { time: T0 + 2 * MIN, price: 42_000, side: 'short' }]], 'maxEvents evicts the oldest buffered event from both layers without marking it skipped'); evict.stop()
+for (const invalidMaxEvents of [Number.NaN, Number.POSITIVE_INFINITY, 0, -1]) {
+  const capped = createLiquidationLayers({ engine, connectorId: 'fixture-a', instrument: 'BTCUSDT', intervalMs: MIN, maxEvents: invalidMaxEvents }); capped.start()
+  for (let index = 0; index < 4097; index += 1) connector.emit(connector.subscriptions.length - 1, liq(T0 + index * MIN, 'long', 42_000, 1))
+  const snap = capped.snapshot(); capped.stop(); same([snap.statuses[0].eventCount, snap.buckets.length, snap.buckets[0].time, snap.buckets.at(-1)?.time], [4096, 4096, T0 + MIN, T0 + 4096 * MIN], `invalid maxEvents ${String(invalidMaxEvents)} coalesces to the default 4096-event bound and evicts the oldest event`)
+}
 const source = readFileSync(new URL('./layers.ts', import.meta.url), 'utf8') + readFileSync(new URL('./eventMarks.ts', import.meta.url), 'utf8')
 const runtimeSource = source.replace(/^import type [^\n]* from 'lightweight-charts'$/gm, '')
 check(!/(?:from\s*['"]lightweight-charts['"]|(?<!typeof )import\(\s*['"]lightweight-charts['"]\s*\))/.test(runtimeSource), 'layer modules keep Lightweight Charts type-only and lazy')

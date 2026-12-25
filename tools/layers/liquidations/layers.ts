@@ -35,7 +35,7 @@ export interface LiquidationLayersController {
 }
 /** One shared liquidations subscription feeds both layers; snapshots are immutable and computed once per update. */
 export function createLiquidationLayers(options: LiquidationLayersOptions): LiquidationLayersController {
-  const maxEvents = Math.max(1, Math.floor(options.maxEvents ?? 4096)), source: LiquidationSource = { connectorId: options.connectorId, dataType: 'liquidations', instrument: options.instrument }
+  const requestedMaxEvents = options.maxEvents, maxEvents = requestedMaxEvents !== undefined && Number.isFinite(requestedMaxEvents) && requestedMaxEvents >= 1 ? Math.floor(requestedMaxEvents) : 4096, source: LiquidationSource = { connectorId: options.connectorId, dataType: 'liquidations', instrument: options.instrument }
   const listeners = new Set<(snapshot: LiquidationLayersSnapshot) => void>()
   let intervalMs = options.intervalMs, candles = [...(options.candles ?? [])], events: Liquidation[] = [], started = false, error: string | undefined, unavailable: string | undefined, subscription: LiquidationsSubscription | undefined
   const invalidReason = (): string | undefined =>
