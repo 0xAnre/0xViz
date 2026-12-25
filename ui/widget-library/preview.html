@@ -19,7 +19,7 @@
         return h('div', { 'data-preview-harness': '', 'data-preview-theme': theme, 'data-theme': theme, className: 'min-h-screen overflow-auto bg-background p-4 text-foreground' },
           h('p', { 'data-preview-status': '', className: 'mb-3 text-xs text-muted-foreground' }, 'Widget Library preview harness · 7 themes · Predefined Widgets + BTC VWAP Workspace + My Widgets · blank Canvas until chosen'),
           h('div', { role: 'group', 'aria-label': 'Preview themes', className: 'mb-3 flex flex-wrap gap-1' }, ...THEME_IDS.map((id) => h('button', { key: id, type: 'button', 'data-preview-theme-button': id, 'aria-pressed': theme === id, className: 'rounded-md bg-secondary px-2 py-1 text-xs text-secondary-foreground ring-1 ring-border', onClick: () => setTheme(id) }, id))),
-          h('div', { className: 'grid gap-3 lg:grid-cols-2' }, h('div', { className: section }, h(WidgetLibrary, { saveSource, onAddPreset })), h(CanvasPreview, { additions })))
+          h('div', { className: 'grid gap-3 md:grid-cols-2' }, h('div', { className: section }, h(WidgetLibrary, { saveSource, onAddPreset })), h(CanvasPreview, { additions })))
       }
       createRoot(document.getElementById('root')).render(h(StrictMode, null, h(Preview)))
     </script></body></html>
