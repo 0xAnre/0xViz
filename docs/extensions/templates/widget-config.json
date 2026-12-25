@@ -1,0 +1,12 @@
+{
+  "containerId": "container-1",
+  "toolId": "kpi-card",
+  "connectorId": "binance-usdm",
+  "dataType": "trades",
+  "instrument": "BTCUSDT",
+  "settings": {},
+  "requiredModules": [
+    { "id": "kpi-card", "version": "^0.1.0" },
+    { "id": "binance-usdm", "version": "^0.1.0" }
+  ]
+}
