@@ -27,15 +27,13 @@
       const memoryStorage = (initial = '') => { let raw = initial; return { getItem: () => (raw === '' ? null : raw), setItem: (_key, value) => { raw = value } } }
       const seededStorage = (venue, address) => { const storage = memoryStorage(); saveWalletSelection({ venue, address }, storage); return storage }
       const record = (name) => (selection) => window.__vizPreviewEvents.push({ name, selection })
-      const empty = createWalletPickerController({ storage: memoryStorage(), onChange: record('empty') })
-      const saved = createWalletPickerController({ storage: seededStorage('hyperliquid', ADDRESS), onChange: record('saved') })
-      const venueSwitch = createWalletPickerController({ storage: seededStorage('hyperliquid', ADDRESS), onChange: record('venue-switch') })
-      venueSwitch.setVenue('lighter')
-      const invalid = createWalletPickerController({ storage: memoryStorage(), onChange: record('invalid') })
-      invalid.setAddress('0x1234'); invalid.save()
-      const rejectedKey = createWalletPickerController({ storage: memoryStorage(), onChange: record('rejected-key') })
-      rejectedKey.setAddress(`0x${'1'.repeat(64)}`); rejectedKey.save()
-      const states = [['empty', 'Empty', empty], ['saved', 'Saved', saved], ['venue-switch', 'Venue switch (draft)', venueSwitch], ['invalid', 'Invalid address', invalid], ['rejected-key', 'Rejected private key', rejectedKey]]
+      const empty = createWalletPickerController({ storage: memoryStorage(), onChange: record('empty') }), saved = createWalletPickerController({ storage: seededStorage('hyperliquid', ADDRESS), onChange: record('saved') })
+      const venueSwitch = createWalletPickerController({ storage: seededStorage('hyperliquid', ADDRESS), onChange: record('venue-switch') }); venueSwitch.setVenue('lighter')
+      const invalid = createWalletPickerController({ storage: memoryStorage(), onChange: record('invalid') }); invalid.setAddress('0x1234'); invalid.save()
+      const rejectedKey = createWalletPickerController({ storage: memoryStorage(), onChange: record('rejected-key') }); rejectedKey.setAddress(`0x${'1'.repeat(64)}`); rejectedKey.save()
+      const failedStorage = memoryStorage(); saveWalletSelection({ venue: 'hyperliquid', address: ADDRESS }, failedStorage); failedStorage.setItem = () => { throw new Error('clear blocked') }
+      const failedClear = createWalletPickerController({ storage: failedStorage, onChange: record('failed-clear') }); failedClear.clear()
+      const states = [['empty', 'Empty', empty], ['saved', 'Saved', saved], ['venue-switch', 'Venue switch (draft)', venueSwitch], ['invalid', 'Invalid address', invalid], ['rejected-key', 'Rejected private key', rejectedKey], ['failed-clear', 'Failed clear (preserved)', failedClear]]
       const section = 'mb-4 rounded-lg bg-background p-3 text-foreground ring-1 ring-foreground/10'
       window.__vizWalletPickerPreview = { snapshot: () => states.map(([name, , controller]) => ({ name, state: controller.getState() })) }
       function Preview() {

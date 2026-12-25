@@ -2,7 +2,6 @@ import { useId, useState, useSyncExternalStore, type FormEvent } from 'react'
 import type { LayoutStorageLike } from '../../workspace/layoutStorage.ts'
 import type { TrackedWalletSelection } from '../../workspace/wallets/index.ts'
 import { WALLET_VENUE_OPTIONS, createWalletPickerController, walletVenueLabel, type WalletPickerController } from './controller.ts'
-
 const BUTTON = 'inline-flex shrink-0 items-center justify-center rounded-md bg-secondary px-2 py-1 text-xs font-medium text-secondary-foreground ring-1 ring-border hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-40'
 const INPUT = 'h-7 w-full rounded-md border border-input bg-secondary px-2 font-mono text-xs text-secondary-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring'
 export interface WalletPickerProps { readonly controller?: WalletPickerController; readonly storage?: LayoutStorageLike | null; readonly onChange?: (selection: TrackedWalletSelection | null) => void }

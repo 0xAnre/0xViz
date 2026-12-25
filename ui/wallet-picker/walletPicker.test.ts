@@ -2,31 +2,19 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createServer } from 'vite'
-
-type Selection = { venue: string; address: string }
-type Validation = { ok: boolean; code: string; address?: string; message: string }
-type Status = { kind: string; message: string }
-type State = { venue: string; addressInput: string; selection: Selection | null; validation: Validation | null; status: Status }
-type ActionResult = { ok: boolean; selection: Selection | null; message: string }
-type StorageLike = { getItem(key: string): string | null; setItem(key: string, value: string): void }
-type Controller = {
-  getState(): State; subscribe(listener: () => void): () => void
-  setVenue(venue: string): void; setAddress(value: string): void
-  save(): ActionResult; clear(): ActionResult; reload(): Selection | null
-}
+type Selection = { venue: string; address: string }; type Validation = { ok: boolean; code: string; address?: string; message: string }
+type Status = { kind: string; message: string }; type State = { venue: string; addressInput: string; selection: Selection | null; validation: Validation | null; status: Status }
+type ActionResult = { ok: boolean; selection: Selection | null; message: string }; type StorageLike = { getItem(key: string): string | null; setItem(key: string, value: string): void }
+type Controller = { getState(): State; subscribe(listener: () => void): () => void; setVenue(venue: string): void; setAddress(value: string): void; save(): ActionResult; clear(): ActionResult; reload(): Selection | null }
 type ControllerOptions = { storage?: StorageLike | null; onChange?: (selection: Selection | null) => void }
 type PickerProps = { controller?: Controller; storage?: StorageLike | null; onChange?: (selection: Selection | null) => void }
-
-let checks = 0
-function check(condition: unknown, message: string): asserts condition { if (!condition) throw new Error(`FAIL: ${message}`); checks += 1 }
-const equal = (actual: unknown, expected: unknown, message: string): void => check(actual === expected, `${message} (expected ${String(expected)}, got ${String(actual)})`)
-const same = (actual: unknown, expected: unknown, message: string): void => equal(JSON.stringify(actual), JSON.stringify(expected), message)
-const ADDRESS = '0x000000000000000000000000000000000000dEaD', SECRET = 'secret-fixture-123', PRIVATE_KEY = `0x${'1'.repeat(64)}`
+let checks = 0; function check(condition: unknown, message: string): asserts condition { if (!condition) throw new Error(`FAIL: ${message}`); checks += 1 }
+const equal = (actual: unknown, expected: unknown, message: string): void => check(actual === expected, `${message} (expected ${String(expected)}, got ${String(actual)})`), same = (actual: unknown, expected: unknown, message: string): void => equal(JSON.stringify(actual), JSON.stringify(expected), message)
+const ADDRESS = '0x000000000000000000000000000000000000dEaD', SECRET = 'secret-fixture-123', PRIVATE_KEY = `0x${'1'.repeat(64)}`, UPPER_KEY = `0X${'aB'.repeat(32)}`, PHRASE = 'abandon ability able about above absent absorb abstract absurd abuse access accident', PHRASE24 = Array(24).fill('abandon').join(' ')
 class MemoryStorage implements StorageLike { readonly values = new Map<string, string>(); getItem(key: string): string | null { return this.values.get(key) ?? null }; setItem(key: string, value: string): void { this.values.set(key, value) } }
+class FailingClearStorage extends MemoryStorage { failClear = false; setItem(key: string, value: string): void { if (this.failClear && value === '') throw new Error('clear blocked'); super.setItem(key, value) } }
 const blocked: StorageLike = { getItem(): string | null { throw new Error('read blocked') }, setItem(): void { throw new Error('write blocked') } }
-const inputTag = (html: string, marker: string): string => html.match(new RegExp(`<input[^>]*${marker}[^>]*>`))?.[0] ?? ''
-const buttonTag = (html: string, marker: string): string => html.match(new RegExp(`<button[^>]*${marker}[^>]*>`))?.[0] ?? ''
-
+const inputTag = (html: string, marker: string): string => html.match(new RegExp(`<input[^>]*${marker}[^>]*>`))?.[0] ?? '', buttonTag = (html: string, marker: string): string => html.match(new RegExp(`<button[^>]*${marker}[^>]*>`))?.[0] ?? ''
 const server = await createServer({ server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom', logLevel: 'error' })
 try {
   const mod = await server.ssrLoadModule('/ui/wallet-picker/controller.ts') as Record<string, unknown>
@@ -46,7 +34,6 @@ try {
   const raw = async (path: string): Promise<string> => String(((await server.ssrLoadModule(`${path}?raw`)) as { default?: unknown }).default)
   const componentSource = await raw('/ui/wallet-picker/WalletPicker.tsx'), controllerSource = await raw('/ui/wallet-picker/controller.ts')
   const previewSource = await raw('/ui/wallet-picker/preview.html'), indexSource = await raw('/ui/wallet-picker/index.ts')
-
   // Venue options and public-address validation.
   equal(venueOptions.map((option) => `${option.id}:${option.label}`).join(','), 'hyperliquid:Hyperliquid,lighter:Lighter', 'venue options are Hyperliquid and Lighter')
   check(isVenue('hyperliquid') && isVenue('lighter') && !isVenue('bybit') && !isVenue(0), 'only supported venues are accepted')
@@ -57,17 +44,18 @@ try {
     const result = validate(bad)
     check(!result.ok && result.code === 'invalid' && result.message.includes('0x followed by 40 hexadecimal characters') && !result.message.includes(bad), `malformed address is rejected without echo: ${bad}`)
   }
-  for (const secret of [PRIVATE_KEY, '2'.repeat(64)]) {
+  for (const secret of [PRIVATE_KEY, '2'.repeat(64), UPPER_KEY]) {
     const result = validate(secret)
-    check(!result.ok && result.code === 'private-key' && result.message.includes('Private keys are rejected') && !result.message.includes(secret), 'private keys are rejected without leaking the value')
+    check(!result.ok && result.code === 'private-key' && result.message.includes('Private keys are rejected') && !result.message.includes(secret), 'private keys, including case-insensitive 0X+64hex, are rejected without leaking the value')
   }
   for (const credential of [`apiKey=${SECRET}`, `{"apiKey":"${SECRET}"}`, `seed: ${SECRET}`, `password=hunter2`, `mnemonic abandon ability`, `${ADDRESS} apiKey=${SECRET}`]) {
     const result = validate(credential)
     check(!result.ok && result.code === 'credential' && result.message.includes('Credentials are rejected') && !result.message.includes(SECRET) && !result.message.includes('hunter2'), 'credentials are rejected without leaking the value')
   }
-  const mnemonic = validate('abandon ability able about above absent absorb abstract absurd abuse access accident')
-  check(!mnemonic.ok && mnemonic.code === 'invalid', 'mnemonic-like phrases are rejected as invalid public addresses')
-
+  for (const phrase of [PHRASE, PHRASE24]) {
+    const mnemonic = validate(phrase)
+    check(!mnemonic.ok && mnemonic.code === 'credential' && mnemonic.message.includes('Credentials are rejected') && !mnemonic.message.includes('abandon'), 'bare 12/24-word recovery phrases are rejected as credential secrets without echo')
+  }
   // Save, trim, persist, reload, venue switching and clear through workspace/wallets.
   const memory = new MemoryStorage(), events: (Selection | null)[] = []
   const controller = createController({ storage: memory, onChange: (selection) => events.push(selection) })
@@ -108,25 +96,33 @@ try {
   check(result.ok && result.selection === null, 'clear succeeds and returns no selection')
   same({ selection: clearController.getState().selection, input: clearController.getState().addressInput, validation: clearController.getState().validation, status: clearController.getState().status.kind }, { selection: null, input: '', validation: null, status: 'cleared' }, 'clear resets selection, input, validation and status')
   check(clearMemory.getItem(KEY) === '' && loadStored(clearMemory) === null && clearEvents.at(-1) === null, 'clear writes an empty value through workspace/wallets and invokes the callback with null')
-
+  const failClearMemory = new FailingClearStorage(), failClearEvents: (Selection | null)[] = []
+  const failClearController = createController({ storage: failClearMemory, onChange: (selection) => failClearEvents.push(selection) })
+  failClearController.setVenue('lighter'); failClearController.setAddress(ADDRESS); result = failClearController.save()
+  check(result.ok && failClearEvents.length === 1, 'setup: a wallet persists before a later clear failure')
+  failClearMemory.failClear = true
+  result = failClearController.clear()
+  const failedState = failClearController.getState()
+  check(!result.ok && result.selection?.address === ADDRESS && result.message.includes('could not be cleared') && !result.message.includes(ADDRESS) && failedState.status.kind === 'error' && failedState.status.message.includes('local storage is unavailable') && !failedState.status.message.includes(ADDRESS), 'failed persistent clear returns a non-echoing error and does not publish success')
+  same({ selection: failedState.selection, input: failedState.addressInput, validation: failedState.validation?.code, status: failedState.status.kind }, { selection: { venue: 'lighter', address: ADDRESS }, input: ADDRESS, validation: 'valid', status: 'error' }, 'failed clear preserves the current selection, input and validation in memory')
+  check(failClearEvents.length === 1 && failClearMemory.getItem(KEY) !== '' && createController({ storage: failClearMemory }).getState().selection?.address === ADDRESS, 'failed clear does not invoke onChange(null) and the persisted wallet still reloads')
   // Rejected credentials and private keys are never stored, echoed or exposed in state.
   const secretMemory = new MemoryStorage(), secretEvents: (Selection | null)[] = []
   const secretController = createController({ storage: secretMemory, onChange: (selection) => secretEvents.push(selection) })
   secretController.setAddress(ADDRESS); secretController.save()
   const storedBefore = secretMemory.getItem(KEY)
-  for (const [secret, code] of [[PRIVATE_KEY, 'private-key'], [`apiKey=${SECRET}`, 'credential']] as const) {
+  for (const [secret, code] of [[PRIVATE_KEY, 'private-key'], [UPPER_KEY, 'private-key'], [`apiKey=${SECRET}`, 'credential'], [PHRASE, 'credential'], [PHRASE24, 'credential']] as const) {
     secretController.setAddress(secret)
     result = secretController.save()
     const state = secretController.getState()
     check(!result.ok && state.validation?.code === code && state.status.kind === 'error' && state.addressInput === '', `rejected ${code} input is discarded from the field`)
     check(state.selection?.address === ADDRESS && secretMemory.getItem(KEY) === storedBefore, `rejected ${code} input leaves the saved selection and stored envelope unchanged`)
-    check(!JSON.stringify(state).includes(secret) && !JSON.stringify(state).includes(SECRET) && !JSON.stringify(state).includes('1'.repeat(40)) && !secretMemory.getItem(KEY)?.includes(SECRET), `rejected ${code} input is never echoed in state, status or storage`)
+    check(!JSON.stringify(state).includes(secret) && !JSON.stringify(state).includes(SECRET) && !JSON.stringify(state).includes('1'.repeat(40)) && !secretMemory.getItem(KEY)?.includes(SECRET) && !JSON.stringify(state).includes('abandon'), `rejected ${code} input is never echoed in state, status or storage`)
     equal(secretEvents.length, 1, `rejected ${code} input does not invoke the selection callback`)
   }
   secretController.setAddress('0x1234')
   result = secretController.save()
   check(!result.ok && secretController.getState().validation?.code === 'invalid' && secretController.getState().addressInput === '0x1234', 'ordinary malformed input stays in the field for correction while rejected')
-
   // Storage unavailable/blocked errors and subscriber cleanup.
   const noEvents: (Selection | null)[] = [], noStorage = createController({ storage: null, onChange: (selection) => noEvents.push(selection) })
   check(noStorage.getState().selection === null, 'a controller without storage starts empty without throwing')
@@ -140,11 +136,12 @@ try {
   blockedController.setAddress(ADDRESS)
   result = blockedController.save()
   check(!result.ok && blockedController.getState().status.kind === 'error' && blockedController.getState().status.message.includes('local storage is unavailable'), 'blocked storage writes surface an error without throwing')
+  result = blockedController.clear()
+  check(!result.ok && blockedController.getState().status.kind === 'error' && blockedController.getState().status.message.includes('could not be cleared'), 'blocked storage clear reports failure instead of publishing success')
   const listenMemory = new MemoryStorage(), subscriber = createController({ storage: listenMemory })
   let notified = 0; const unsubscribe = subscriber.subscribe(() => { notified += 1 })
   subscriber.setVenue('lighter'); equal(notified, 1, 'subscribers are notified on state change')
   unsubscribe(); subscriber.setVenue('hyperliquid'); equal(notified, 1, 'unsubscribed listeners stop receiving updates')
-
   // Accessible rendered states over injected controllers and storage.
   const empty = createController({ storage: new MemoryStorage() }), emptyHtml = render({ controller: empty })
   const headingId = emptyHtml.match(/<h2[^>]*id="([^"]+)"[^>]*>Tracked wallet<\/h2>/)?.[1] ?? ''
@@ -177,12 +174,17 @@ try {
   const rejectedHtml = render({ controller: rejected })
   check(!rejectedHtml.includes(PRIVATE_KEY) && !rejectedHtml.includes('1'.repeat(40)) && inputTag(rejectedHtml, 'data-wallet-address=""').includes('value=""'), 'rejected private key is discarded and never rendered')
   check(rejectedHtml.includes('data-wallet-validation="private-key"') && rejectedHtml.includes('role="alert"') && rejectedHtml.includes('Private keys are rejected') && rejectedHtml.includes('data-wallet-status="error"'), 'rejected private key renders an alert without echoing the value')
+  const phraseController = createController({ storage: new MemoryStorage() }); phraseController.setAddress(PHRASE24); phraseController.save()
+  const phraseHtml = render({ controller: phraseController })
+  check(!phraseHtml.includes('abandon') && !phraseHtml.includes(PHRASE24) && inputTag(phraseHtml, 'data-wallet-address=""').includes('value=""') && phraseHtml.includes('data-wallet-validation="credential"') && phraseHtml.includes('role="alert"') && phraseHtml.includes('data-wallet-status="error"') && !phraseHtml.includes('data-wallet-saved="true"'), 'rejected bare recovery phrase is cleared and never rendered')
+  const upperController = createController({ storage: new MemoryStorage() }); upperController.setAddress(UPPER_KEY); upperController.save()
+  const upperHtml = render({ controller: upperController })
+  check(!upperHtml.includes('aB'.repeat(32)) && !upperHtml.includes(UPPER_KEY) && inputTag(upperHtml, 'data-wallet-address=""').includes('value=""') && upperHtml.includes('data-wallet-validation="private-key"') && upperHtml.includes('role="alert"') && upperHtml.includes('data-wallet-status="error"') && !upperHtml.includes('data-wallet-saved="true"'), 'case-insensitive 0X private key is cleared and never rendered')
   const viaStorage = createController({ storage: new MemoryStorage() }), propMemory = new MemoryStorage()
   const propSeeder = createController({ storage: propMemory }); propSeeder.setAddress(ADDRESS); propSeeder.save()
   check(render({ storage: propMemory }).includes(`data-wallet-selection-address="${ADDRESS}"`), 'component accepts an injectable storage adapter for persistence')
   check(render({ controller: viaStorage, storage: propMemory }).includes('data-wallet-saved="false"'), 'an injected controller takes precedence over the storage adapter')
   check(render({ storage: null }).includes('data-wallet-saved="false"'), 'component renders safely without storage')
-
   // Themes, imports, scope and non-shipped preview harness.
   check(['bg-card', 'text-card-foreground', 'text-muted-foreground', 'ring-foreground/10', 'text-destructive', 'focus-visible:outline-ring', 'bg-secondary', 'text-secondary-foreground', 'border-border', 'bg-background', 'accent-primary'].every((token) => componentSource.includes(token)) && !/#[0-9a-fA-F]{3,8}\b/.test(componentSource), 'component uses semantic theme tokens without raw hex colours')
   equal(themeIds.join(','), 'neutral,stone,mauve,taupe,olive,black,cream', 'all seven appearance themes remain available for token compatibility')
@@ -193,7 +195,7 @@ try {
   check(controllerSource.includes('normalisePublicWalletAddress(') && controllerSource.includes('saveWalletSelection(') && controllerSource.includes('loadWalletSelection(') && controllerSource.includes('clearWalletSelection(') && controllerSource.includes('TRACKED_WALLET_VENUES'), 'controller reuses the existing workspace/wallets API and public-address rule')
   check(indexSource.includes("export * from './controller.ts'") && indexSource.includes('WalletPicker') && indexSource.includes('WalletPickerProps'), 'index exports the controller and WalletPicker component API')
   check(previewSource.includes('never imported by app') && previewSource.includes('/ui/wallet-picker/WalletPicker.tsx') && previewSource.includes('/ui/wallet-picker/controller.ts') && previewSource.includes("import { THEME_IDS } from '/workspace/appearance/index.ts'"), 'preview imports the picker component, controller and seven-theme list')
-  check(previewSource.includes('data-wallet-picker-preview') && previewSource.includes('__vizPreviewErrors') && previewSource.includes('__vizPreviewEvents') && ['empty', 'saved', 'venue-switch', 'invalid', 'rejected-key'].every((state) => previewSource.includes(`'${state}'`)), 'preview harness demonstrates empty, saved, venue-switch, invalid and rejected-key states with error and event capture')
+  check(previewSource.includes('data-wallet-picker-preview') && previewSource.includes('__vizPreviewErrors') && previewSource.includes('__vizPreviewEvents') && ['empty', 'saved', 'venue-switch', 'invalid', 'rejected-key', 'failed-clear'].every((state) => previewSource.includes(`'${state}'`)), 'preview harness demonstrates empty, saved, venue-switch, invalid and rejected-key states with error and event capture')
   check(previewSource.includes('memoryStorage') && previewSource.includes('getItem') && previewSource.includes('setItem') && !previewSource.includes('localStorage'), 'preview uses deterministic in-memory storage without touching browser storage')
   check(!/https?:\/\/|fetch\s*\(|WebSocket/.test(previewSource) && previewSource.includes('dataset.previewReady = \'true\''), 'preview has no external requests or network calls')
   const shipped = await Promise.all(['/app/App.tsx', '/app/main.tsx', '/ui/Toolbar.tsx', '/container/Container.tsx'].map(raw))

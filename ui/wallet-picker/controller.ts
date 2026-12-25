@@ -1,30 +1,28 @@
 import { normalisePublicWalletAddress } from '../../contracts/index.ts'
 import { browserStorage, type LayoutStorageLike } from '../../workspace/layoutStorage.ts'
 import {
-  TRACKED_WALLET_VENUES, clearWalletSelection, loadWalletSelection, saveWalletSelection,
+  TRACKED_WALLET_VENUES, WALLET_SELECTION_STORAGE_KEY, clearWalletSelection, loadWalletSelection, saveWalletSelection,
   type TrackedWalletSelection, type TrackedWalletVenue,
 } from '../../workspace/wallets/index.ts'
-
 export interface WalletVenueOption { readonly id: TrackedWalletVenue; readonly label: string }
 export const WALLET_VENUE_OPTIONS: readonly WalletVenueOption[] = [{ id: 'hyperliquid', label: 'Hyperliquid' }, { id: 'lighter', label: 'Lighter' }]
 export const DEFAULT_WALLET_VENUE: TrackedWalletVenue = 'hyperliquid'
 export const isTrackedWalletVenue = (value: unknown): value is TrackedWalletVenue => typeof value === 'string' && (TRACKED_WALLET_VENUES as readonly string[]).includes(value)
 export const walletVenueLabel = (venue: TrackedWalletVenue): string => WALLET_VENUE_OPTIONS.find((option) => option.id === venue)?.label ?? venue
-
 export type WalletValidationCode = 'valid' | 'empty' | 'invalid' | 'private-key' | 'credential'
 export interface WalletAddressValidation { readonly ok: boolean; readonly code: WalletValidationCode; readonly address?: string; readonly message: string }
-const PRIVATE_KEY_PATTERN = /^(0x)?[0-9a-fA-F]{64}$/
+const PRIVATE_KEY_PATTERN = /^(0x|0X)?[0-9a-fA-F]{64}$/
 const CREDENTIAL_PATTERN = /(private[\s_-]?key|seed|mnemonic|secret|password|passphrase|api[\s_-]?key|apikey|bearer|token|[:=])/i
+const RECOVERY_PHRASE_PATTERN = /^(?:[a-z]+\s+){11,23}[a-z]+$/i
 /** Trims and validates a public wallet address through the shared contracts/accountFills rule; messages never echo raw input. */
 export function validateWalletAddress(value: unknown): WalletAddressValidation {
   if (typeof value !== 'string' || value.trim() === '') return { ok: false, code: 'empty', message: 'Enter a read-only public wallet address.' }
   const trimmed = value.trim(), address = normalisePublicWalletAddress(trimmed)
   if (address !== null) return { ok: true, code: 'valid', address, message: 'Valid public wallet address.' }
   if (PRIVATE_KEY_PATTERN.test(trimmed)) return { ok: false, code: 'private-key', message: 'Private keys are rejected, along with other 64-hex secrets. Enter only a read-only public wallet address (0x + 40 hex).' }
-  if (CREDENTIAL_PATTERN.test(trimmed)) return { ok: false, code: 'credential', message: 'Credentials are rejected. Enter only a read-only public wallet address; never paste a key, seed phrase or API secret.' }
+  if (RECOVERY_PHRASE_PATTERN.test(trimmed) || CREDENTIAL_PATTERN.test(trimmed)) return { ok: false, code: 'credential', message: 'Credentials are rejected. Enter only a read-only public wallet address; never paste a key, seed phrase or API secret.' }
   return { ok: false, code: 'invalid', message: 'Enter a valid public wallet address: 0x followed by 40 hexadecimal characters.' }
 }
-
 export type WalletPickerStatusKind = 'idle' | 'saved' | 'cleared' | 'error'
 export interface WalletPickerStatus { readonly kind: WalletPickerStatusKind; readonly message: string }
 export interface WalletPickerState {
@@ -75,7 +73,9 @@ export function createWalletPickerController(options: WalletPickerOptions = {}):
     },
     clear() {
       const hadSelection = state.selection !== null
-      clearWalletSelection(storage)
+      let cleared = storage === null
+      if (storage !== null) try { clearWalletSelection(storage); const raw = storage.getItem(WALLET_SELECTION_STORAGE_KEY); cleared = raw === '' || raw === null } catch { cleared = false }
+      if (!cleared) { const message = 'Wallet could not be cleared: local storage is unavailable. The current tracked wallet is unchanged.'; publish({ status: { kind: 'error', message } }); return { ok: false, selection: state.selection, message } }
       const message = 'Cleared tracked wallet selection.'
       publish({ addressInput: '', selection: null, validation: null, status: { kind: 'cleared', message } })
       if (hadSelection) options.onChange?.(null)
