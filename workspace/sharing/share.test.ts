@@ -2,7 +2,8 @@
 import { createModuleRegistry } from '../../app/registry.ts'
 import { SCREEN_COUNT, createWorkspace, type JsonObject, type WidgetConfig, type Workspace } from '../core/model.ts'
 import type { StoredContainer } from '../layoutStorage.ts'
-import { SHARE_FORMAT, SHARE_FORMAT_VERSION, WORKSPACE_PRESETS, decodeShare, encodeShare, type ShareDecodeResult } from './index.ts'
+import { readWorkspaceDrawings } from '../drawings/index.ts'
+import { SHARE_FORMAT, SHARE_FORMAT_VERSION, WORKSPACE_PRESETS, ShareError, decodeShare, encodeShare, type ShareDecodeResult } from './index.ts'
 let checks = 0
 function check(condition: unknown, message: string): asserts condition { if (!condition) throw new Error(`FAIL: ${message}`); checks += 1 }
 const equal = (actual: unknown, expected: unknown, message: string): void => check(actual === expected, `${message} (expected ${String(expected)}, got ${String(actual)})`)
@@ -54,6 +55,18 @@ const injected = JSON.parse(encodedWidget.code) as { payload: { widget: Record<s
 injected.payload.widget.settings = { ...widget.settings, apiKey: 'injected-secret' }; injected.payload.widget.apiKey = 'widget-level-secret'
 const injectedShare = ok(decodeShare(JSON.stringify(injected))); check(!('apiKey' in (injectedShare.widget?.widget.settings ?? {})) && !JSON.stringify(injectedShare).includes('injected-secret'), 'import sanitizes injected credentials')
 check(!JSON.stringify(injectedShare).includes('widget-level-secret'), 'widget allowlist strips unknown widget fields')
+// Drawing sanitization diagnostics expose only static indexed paths and never echo rejected identifiers.
+const drawingRecord = { version: 1, id: 'safe-1', toolId: 'probe-drawing', points: [{ time: 1000, price: 100 }], settings: { keep: 'safe' }, visible: true, locked: false }; const drawingScopes = { version: 1, scopes: { 'chart-secret@example.invalid': [drawingRecord], 'chart-1': [{ ...drawingRecord, id: 'alice@example.invalid' }, { ...drawingRecord, id: 'owner-sk-0123456789abcdef' }, { ...drawingRecord, id: '0x1111111111111111111111111111111111111111' }, { ...drawingRecord, settings: { apiKey: 'drawing-api-key-fixture', keep: 'safe' } }] } }
+const drawingSecrets = ['chart-secret@example.invalid', 'alice@example.invalid', 'owner-sk-0123456789abcdef', '0x1111111111111111111111111111111111111111', 'drawing-api-key-fixture']; const drawingWorkspace: Workspace = { ...workspace, settings: { ...workspace.settings, drawings: drawingScopes } }; const drawingExport = encodeShare({ kind: 'workspace', workspace: drawingWorkspace })
+check(drawingExport.removed.length === 5 && drawingExport.removed.every((path) => /^workspace\.settings\.drawings\.scopes\[\d+\]/.test(path)), 'drawing export reports removed scopes, records and settings with static indexed paths')
+for (const secret of drawingSecrets) check(!drawingExport.code.includes(secret) && !drawingExport.removed.some((path) => path.includes(secret)), `drawing export omits and never echoes ${secret}`)
+const craftedDrawingShare = ok(decodeShare(JSON.stringify({ format: SHARE_FORMAT, formatVersion: SHARE_FORMAT_VERSION, kind: 'workspace', payload: { workspace: { ...workspace, settings: { ...workspace.settings, drawings: drawingScopes } } } })))
+check(craftedDrawingShare.removed.length === 5 && craftedDrawingShare.removed.every((path) => /^workspace\.settings\.drawings\.scopes\[\d+\]/.test(path)), 'drawing import reports removed scopes, records and settings with static indexed paths')
+for (const secret of drawingSecrets) check(!JSON.stringify(craftedDrawingShare).includes(secret), `drawing import never echoes ${secret}`)
+sameAs(readWorkspaceDrawings(craftedDrawingShare.workspace as Workspace, 'chart-1'), [drawingRecord], 'drawing import retains the valid record with sanitized settings')
+const nonObjectSettings: readonly unknown[] = ['abc', ['x'], 42, null]
+for (const value of nonObjectSettings) { const badSettingsWorkspace = { ...workspace, settings: value } as unknown as Workspace; check((() => { try { encodeShare({ kind: 'workspace', workspace: badSettingsWorkspace }); return false } catch (error) { return error instanceof ShareError && error.message === 'Settings must be an object.' } })(), `workspace export rejects non-object settings ${JSON.stringify(value)}`); const badSettingsDecode = decodeShare(JSON.stringify({ format: SHARE_FORMAT, formatVersion: SHARE_FORMAT_VERSION, kind: 'workspace', payload: { workspace: badSettingsWorkspace } })); check(!badSettingsDecode.ok && badSettingsDecode.error === 'Settings must be an object.', `workspace import rejects non-object settings ${JSON.stringify(value)}`) }
+const missingSettingsWorkspace = { ...workspace, settings: undefined } as unknown as Workspace; sameAs(ok(decodeShare(encodeShare({ kind: 'workspace', workspace: missingSettingsWorkspace }).code)).workspace?.settings, {}, 'missing workspace settings export defaults to empty settings'); sameAs(ok(decodeShare(JSON.stringify({ format: SHARE_FORMAT, formatVersion: SHARE_FORMAT_VERSION, kind: 'workspace', payload: { workspace: missingSettingsWorkspace } }))).workspace?.settings, {}, 'missing workspace settings import defaults to empty settings')
 const badId = JSON.parse(encodedWidget.code) as { payload: { container: Record<string, unknown>; widget: Record<string, unknown> } }
 badId.payload.widget.toolId = 'javascript:alert(1)'; check(!decodeShare(JSON.stringify(badId)).ok, 'rejects executable identifier')
 badId.payload.widget.toolId = 'kpi-card'; badId.payload.container.id = 'user@example.invalid'; badId.payload.widget.containerId = 'user@example.invalid'; check(!decodeShare(JSON.stringify(badId)).ok, 'rejects personal identifier')
