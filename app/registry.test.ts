@@ -17,9 +17,9 @@ function equal(actual: unknown, expected: unknown, message: string): void {
   check(actual === expected, `${message} (expected ${String(expected)}, got ${String(actual)})`)
 }
 
-equal(MODULE_METADATA.length, 2, 'static table holds both BTC Price Card records')
-equal(moduleRegistry.list().length, 2, 'list() returns every record')
-equal(moduleRegistry.list('tool').length, 1, 'list(tool) returns the KPI Card')
+equal(MODULE_METADATA.length, 3, 'static table holds KPI Card, Candlestick Chart and Binance USD-M records')
+equal(moduleRegistry.list().length, 3, 'list() returns every record')
+equal(moduleRegistry.list('tool').length, 2, 'list(tool) returns the KPI Card and Candlestick Chart')
 equal(moduleRegistry.list('connector').length, 1, 'list(connector) returns Binance USD-M')
 equal(moduleRegistry.list('indicator').length, 0, 'no indicator metadata is registered')
 equal(moduleRegistry.list('drawing-tool').length, 0, 'no drawing tool metadata is registered')
@@ -31,12 +31,17 @@ check(
 )
 
 equal(moduleRegistry.get('kpi-card')?.displayName, 'KPI Card', 'get(kpi-card) returns metadata')
+equal(moduleRegistry.get('candlestick-chart')?.displayName, 'Candlestick Chart', 'get(candlestick-chart) returns metadata')
 equal(moduleRegistry.get('binance-usdm')?.type, 'connector', 'get(binance-usdm) returns connector')
 equal(moduleRegistry.get('missing'), undefined, 'unknown ID lookup returns undefined')
 
 const compatible = moduleRegistry.checkCompatibility('kpi-card', 'binance-usdm')
 equal(compatible.compatible, true, 'KPI Card is compatible with Binance USD-M Trades BTCUSDT')
 check(compatible.reason.includes('trades:BTCUSDT'), 'compatible reason names matched data')
+
+const candlesCompatible = moduleRegistry.checkCompatibility('candlestick-chart', 'binance-usdm')
+equal(candlesCompatible.compatible, true, 'Candlestick Chart is compatible with Binance USD-M Candles BTCUSDT')
+check(candlesCompatible.reason.includes('candles:BTCUSDT'), 'compatible reason names matched candle data')
 
 const tool: ToolMetadata = {
   id: 'test-tool', displayName: 'Test Tool', type: 'tool', version: '1.0.0', author: 'test',

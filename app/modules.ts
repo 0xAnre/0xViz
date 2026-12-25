@@ -11,6 +11,12 @@ const KPI_CARD: ToolMetadata = {
   capabilities: [{ dataType: 'trades', instruments: ['BTCUSDT'] }],
 }
 
+/** Metadata for the Candlestick Chart Tool; no Tool implementation is imported here. */
+const CANDLESTICK_CHART: ToolMetadata = {
+  id: 'candlestick-chart', displayName: 'Candlestick Chart', type: 'tool', version: '0.1.0', author: '0xViz',
+  capabilities: [{ dataType: 'candles', instruments: ['BTCUSDT'] }],
+}
+
 /** Metadata for the Binance USD-M Connector; no Connector implementation is imported here. */
 const BINANCE_USDM: ConnectorMetadata = {
   id: 'binance-usdm',
@@ -18,14 +24,14 @@ const BINANCE_USDM: ConnectorMetadata = {
   type: 'connector',
   version: '0.1.0',
   author: '0xViz',
-  capabilities: [{ dataType: 'trades', instruments: ['BTCUSDT'] }],
+  capabilities: [{ dataType: 'trades', instruments: ['BTCUSDT'] }, { dataType: 'candles', instruments: ['BTCUSDT'] }],
 }
 
 /**
  * Single explicit static registration table. Records are plain metadata; later
  * slices attach Tool and Connector implementations under these stable IDs.
  */
-export const MODULE_METADATA: readonly ModuleMetadata[] = [KPI_CARD, BINANCE_USDM]
+export const MODULE_METADATA: readonly ModuleMetadata[] = [KPI_CARD, CANDLESTICK_CHART, BINANCE_USDM]
 
 /** Static metadata-only registry used by the application. */
 export const moduleRegistry = createModuleRegistry(MODULE_METADATA)
