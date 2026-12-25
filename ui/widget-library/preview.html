@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en" data-theme="neutral" class="dark" style="color-scheme: dark">
+  <head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" /><link rel="icon" href="data:," /><title>0xViz widget library preview harness</title>
+    <script>window.__vizPreviewErrors = []; window.__vizPreviewAdded = []; addEventListener('error', (event) => window.__vizPreviewErrors.push(String(event.message || event.error || 'error'))); addEventListener('unhandledrejection', (event) => window.__vizPreviewErrors.push(String(event.reason || 'unhandledrejection')));</script></head>
+  <body><div id="root"></div>
+    <!-- Non-shipped local preview only (Vite dev URL /ui/widget-library/preview.html); never imported by app/. -->
+    <script type="module">
+      import { createElement as h, StrictMode, useEffect, useState } from 'react'; import { createRoot } from 'react-dom/client'; import '/app/app.css'
+      import { WidgetLibrary } from '/ui/widget-library/WidgetLibrary.tsx'; import { BTC_PRICE_CARD_PRESET, widgetPresetAddition } from '/workspace/presets/model.ts'; import { THEME_IDS } from '/workspace/appearance/index.ts'
+      const added = widgetPresetAddition(BTC_PRICE_CARD_PRESET), saveSource = { name: 'My BTC Price Card', description: 'Saved locally for preview reuse.', container: added.container, widget: added.widget }, section = 'mb-4 rounded-lg bg-background p-3 text-foreground ring-1 ring-foreground/10'
+      function CanvasPreview({ additions }) {
+        const label = (addition) => addition.kind === 'widget' ? `${addition.preset.name} · ${addition.widget.toolId} × ${addition.widget.connectorId} × ${addition.widget.dataType}:${addition.widget.instrument} · modules ${addition.widget.requiredModules.map((module) => `${module.id}@${module.version}`).join(', ')}` : `${addition.preset.name} · ${addition.workspace.screens[0].layout.containers.length} Containers · ${addition.workspace.screens[0].widgets.length} Widgets`
+        return h('section', { 'data-preview-canvas': '', 'data-preview-canvas-count': String(additions.length), 'aria-label': 'Preview Canvas', className: section }, additions.length === 0 ? h('p', { 'data-preview-blank': '', className: 'text-xs text-muted-foreground' }, 'Blank Canvas — add a preset from the Widget Library to place a non-executable widget configuration.') : h('ul', { className: 'flex flex-col gap-1 text-xs' }, ...additions.map((addition, index) => h('li', { key: index, 'data-preview-added': addition.preset.id, 'data-preview-added-kind': addition.kind }, label(addition)))))
+      }
+      function Preview() {
+        const [theme, setTheme] = useState('neutral'), [additions, setAdditions] = useState([])
+        useEffect(() => { document.documentElement.dataset.previewReady = 'true' }, [])
+        const onAddPreset = (addition) => { window.__vizPreviewAdded.push({ kind: addition.kind, id: addition.preset.id }); setAdditions((current) => [...current, addition]) }
+        return h('div', { 'data-preview-harness': '', 'data-preview-theme': theme, 'data-theme': theme, className: 'min-h-screen overflow-auto bg-background p-4 text-foreground' },
+          h('p', { 'data-preview-status': '', className: 'mb-3 text-xs text-muted-foreground' }, 'Widget Library preview harness · 7 themes · Predefined Widgets + BTC VWAP Workspace + My Widgets · blank Canvas until chosen'),
+          h('div', { role: 'group', 'aria-label': 'Preview themes', className: 'mb-3 flex flex-wrap gap-1' }, ...THEME_IDS.map((id) => h('button', { key: id, type: 'button', 'data-preview-theme-button': id, 'aria-pressed': theme === id, className: 'rounded-md bg-secondary px-2 py-1 text-xs text-secondary-foreground ring-1 ring-border', onClick: () => setTheme(id) }, id))),
+          h('div', { className: 'grid gap-3 lg:grid-cols-2' }, h('div', { className: section }, h(WidgetLibrary, { saveSource, onAddPreset })), h(CanvasPreview, { additions })))
+      }
+      createRoot(document.getElementById('root')).render(h(StrictMode, null, h(Preview)))
+    </script></body></html>
