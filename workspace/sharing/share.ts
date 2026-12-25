@@ -79,22 +79,23 @@ function sanitizeWidgetShare(container: StoredContainer, widget: WidgetConfig, o
 }
 function sanitizeDrawings(raw: unknown, options: SanitizeOptions, removed: string[]): JsonObject {
   const scopes: Record<string, readonly DrawingRecord[]> = {}
-  for (const [scopeId, records] of Object.entries(parseDrawingScopes(raw))) {
+  Object.entries(parseDrawingScopes(raw)).forEach(([scopeId, records], scopeIndex) => {
     let key: string
-    try { key = safeId(scopeId, options) } catch { removed.push(`workspace.settings.drawings.${scopeId}`); continue }
+    try { key = safeId(scopeId, options) } catch { removed.push(`workspace.settings.drawings.scopes[${scopeIndex}]`); return }
     const safe: DrawingRecord[] = []
-    for (const record of records) {
+    records.forEach((record, recordIndex) => {
       try {
         const id = safeId(record.id, options), toolId = safeId(record.toolId, options)
-        const settings = sanitizeSettings(record.settings, options, removed, `workspace.settings.drawings.${key}.${id}.settings`) as unknown as DrawingRecord['settings']
+        const settings = sanitizeSettings(record.settings, options, removed, `workspace.settings.drawings.scopes[${scopeIndex}].records[${recordIndex}].settings`) as unknown as DrawingRecord['settings']
         safe.push({ ...record, id, toolId, settings })
-      } catch { removed.push(`workspace.settings.drawings.${key}.${record.id}`) }
-    }
+      } catch { removed.push(`workspace.settings.drawings.scopes[${scopeIndex}].records[${recordIndex}]`) }
+    })
     if (safe.length > 0) scopes[key] = safe
-  }
+  })
   return serializeDrawingScopes(scopes)
 }
-function sanitizeWorkspaceSettings(settings: JsonObject, options: SanitizeOptions, removed: string[]): JsonObject {
+function sanitizeWorkspaceSettings(settings: unknown, options: SanitizeOptions, removed: string[]): JsonObject {
+  if (settings === undefined) return {}; if (!isRecord(settings)) throw new ShareError('Settings must be an object.')
   const { drawings, ...rest } = settings
   const clean = sanitizeSettings(rest, options, removed, 'workspace.settings')
   return drawings === undefined ? clean : { ...clean, drawings: sanitizeDrawings(drawings, options, removed) }
