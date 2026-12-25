@@ -1,4 +1,5 @@
 import type { Candle, CandleSeriesRequest, ConnectorMetadata, ModuleMetadata, Timeframe } from '../../contracts/index.ts'
+import { chartMenuAvailability } from '../chart/chartHost.ts'
 export const CANDLESTICK_CHART_ID = 'candlestick-chart'
 export const CHART_LABEL_OPACITY = 0.5
 export const INSTRUMENT_LABELS: Readonly<Record<string, string>> = { BTCUSDT: 'BTCUSDT USD-M perpetual' }
@@ -12,9 +13,9 @@ export function applySelection(current: ChartSelection, field: SelectionField, v
   if (field === 'instrument') return { ...current, instrument: value, timeframe: '' }
   return { ...current, timeframe: value as Timeframe | '' }
 }
-/** Plan §7.2.1 order: Exchange → Symbol → Timeframe; Indicators/Tools stay dimmed in this slice. */
+/** Plan §7.2.1 order: Exchange → Symbol → Timeframe enables Indicators/Tools when data selection completes. */
 export function menuAvailability(selection: ChartSelection) {
-  return { exchange: true, symbol: selection.connectorId !== '', timeframe: selection.connectorId !== '' && selection.instrument !== '', indicators: false, tools: false }
+  return chartMenuAvailability({ connector: selection.connectorId !== '', instrument: selection.instrument !== '', timeframe: selection.timeframe !== '' })
 }
 /** Connector options read from registry metadata only, filtered by compatibility. */
 export const compatibleConnectors = (registry: MetadataRegistry): ConnectorMetadata[] =>
@@ -52,23 +53,28 @@ export function cssColorToRgb(raw: string): string | null {
     const n = Number.parseInt(hex[1], 16)
     return `rgb(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255})`
   }
-  const oklch = /^oklch\(\s*([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s*\)$/i.exec(value)
-  return oklch ? oklchToRgb(Number(oklch[1]), Number(oklch[2]), Number(oklch[3])) : /^rgba?\(/i.test(value) ? value : null
+  const oklch = /^oklch\(\s*([0-9.]+)(%?)\s+([0-9.]+)(%?)\s+([0-9.]+)(?:deg)?\s*\)$/i.exec(value)
+  return oklch ? oklchToRgb(Number(oklch[1]) / (oklch[2] ? 100 : 1), Number(oklch[3]) / (oklch[4] ? 100 : 1), Number(oklch[5])) : /^rgba?\(/i.test(value) ? value : null
 }
 export function alphaColor(color: string, opacity: number): string {
   const rgb = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/i.exec(color.trim())
   return rgb ? `rgba(${rgb[1]}, ${rgb[2]}, ${rgb[3]}, ${opacity})` : color
 }
-export interface ChartColorInput { background: string; foreground: string; mutedForeground: string; up: string; down: string }
-export interface ChartColors { background: string; text: string; labelText: string; crosshair: string; up: string; down: string }
+export interface ChartColorInput { background: string; foreground: string; mutedForeground: string; up: string; down: string; series?: readonly string[] }
+export interface ChartColors { background: string; text: string; labelText: string; crosshair: string; up: string; down: string; series: readonly string[]; paneSeparator: string; paneSeparatorHover: string }
 /** 0xDeck chart chrome: --chart-background, muted axes at 50 %, foreground crosshair at 50 %, --up/--down candles. */
 export function chartColors(input: ChartColorInput): ChartColors {
   const background = cssColorToRgb(input.background) ?? 'transparent'
   const text = cssColorToRgb(input.foreground) ?? '#d4d4d8'
   const label = cssColorToRgb(input.mutedForeground) ?? '#a1a1aa'
+  const up = cssColorToRgb(input.up) ?? '#dbdbdb'
+  const down = cssColorToRgb(input.down) ?? '#808080'
+  const fallbackSeries = [label, text, up, down, label]
+  const series = Array.from({ length: 5 }, (_, index) =>
+    cssColorToRgb(input.series?.[index] ?? '') ?? fallbackSeries[index % fallbackSeries.length])
   return {
     background, text, labelText: alphaColor(label, CHART_LABEL_OPACITY), crosshair: alphaColor(text, CHART_LABEL_OPACITY),
-    up: cssColorToRgb(input.up) ?? '#dbdbdb', down: cssColorToRgb(input.down) ?? '#808080',
+    up, down, series, paneSeparator: alphaColor(label, 0.35), paneSeparatorHover: alphaColor(text, 0.2),
   }
 }
 export interface ChartCandlePoint { time: number; open: number; high: number; low: number; close: number }
