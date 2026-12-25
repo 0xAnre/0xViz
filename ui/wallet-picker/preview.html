@@ -6,7 +6,7 @@
     <link rel="icon" href="data:," />
     <title>0xViz wallet picker preview harness</title>
     <script>
-      window.__vizPreviewErrors = []; window.__vizPreviewEvents = [];
+      window.__vizPreviewErrors = []; window.__vizPreviewEvents = []; window.__vizPreviewStorageWrites = [];
       addEventListener('error', (event) => window.__vizPreviewErrors.push(String(event.message || event.error || 'error')));
       addEventListener('unhandledrejection', (event) => window.__vizPreviewErrors.push(String(event.reason || 'unhandledrejection')));
     </script>
@@ -24,7 +24,7 @@
       import { createWalletPickerController } from '/ui/wallet-picker/controller.ts'
       const ADDRESS = '0x000000000000000000000000000000000000dEaD'
       // Preview-only deterministic in-memory storage; never reads or writes browser storage.
-      const memoryStorage = (initial = '') => { let raw = initial; return { getItem: () => (raw === '' ? null : raw), setItem: (_key, value) => { raw = value } } }
+      const memoryStorage = (initial = '') => { let raw = initial; return { getItem: () => (raw === '' ? null : raw), setItem: (_key, value) => { raw = value; window.__vizPreviewStorageWrites.push(value) } } }
       const seededStorage = (venue, address) => { const storage = memoryStorage(); saveWalletSelection({ venue, address }, storage); return storage }
       const record = (name) => (selection) => window.__vizPreviewEvents.push({ name, selection })
       const empty = createWalletPickerController({ storage: memoryStorage(), onChange: record('empty') }), saved = createWalletPickerController({ storage: seededStorage('hyperliquid', ADDRESS), onChange: record('saved') })
