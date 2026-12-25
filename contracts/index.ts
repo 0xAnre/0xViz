@@ -17,6 +17,8 @@ export type {
   CandlesListener,
   CandlesSubscription,
   Connector,
+  LiquidationsListener,
+  LiquidationsSubscription,
   OrderBookListener,
   OrderBookSubscription,
   TradesListener,
@@ -31,6 +33,7 @@ export type {
   Indicator, IndicatorCalculation, IndicatorInput, IndicatorOutput,
   IndicatorParameterDefinition, IndicatorParameters, IndicatorValue,
 } from './indicator.ts'
+export type { Liquidation, LiquidationCapability, LiquidationSide } from './liquidations.ts'
 export type {
   ConnectorMetadata,
   DataCapability,

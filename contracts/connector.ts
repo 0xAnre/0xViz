@@ -1,4 +1,5 @@
 import type { Candle, Timeframe } from './candles.ts'
+import type { Liquidation, LiquidationCapability } from './liquidations.ts'
 import type { DataCapability, ModuleIdentity } from './module.ts'
 import type { OrderBook, OrderBookCapability } from './orderBook.ts'
 import type { Trade } from './trades.ts'
@@ -34,6 +35,19 @@ export interface CandlesSubscription {
   unsubscribe(): void
 }
 
+/** Normalised Liquidations delivery callbacks for one active subscription. */
+export interface LiquidationsListener {
+  /** Called once per normalised liquidation event in arrival order. */
+  onLiquidation(liquidation: Liquidation): void
+  /** Optional transport error notification; reconnection is Connector-owned. */
+  onError?(error: unknown): void
+}
+/** Handle for one active Liquidations subscription. */
+export interface LiquidationsSubscription {
+  /** Stops delivery and releases this subscription. Must be idempotent. */
+  unsubscribe(): void
+}
+
 /** Normalised Order Book delivery callbacks for one active subscription. */
 export interface OrderBookListener {
   /** Called once per normalised full order book snapshot in arrival order. */
@@ -58,6 +72,8 @@ export interface Connector {
   readonly availableData: readonly DataCapability[]
   /** Declared extended Order Book capabilities and instruments this Connector can supply. */
   readonly orderBookAvailableData?: readonly OrderBookCapability[]
+  /** Declared extended Liquidations capabilities and instruments this Connector can supply. */
+  readonly liquidationAvailableData?: readonly LiquidationCapability[]
   /**
    * Subscribes to normalised Trades for one declared instrument.
    * Never called for an instrument outside `availableData`.
@@ -76,4 +92,6 @@ export interface Connector {
   subscribeCandles?(instrument: string, timeframe: Timeframe, listener: CandlesListener): CandlesSubscription
   /** Required when this Connector declares an 'orderBook' capability; subscribes to normalised full order book snapshots. */
   subscribeOrderBook?(instrument: string, listener: OrderBookListener): OrderBookSubscription
+  /** Required when this Connector declares a 'liquidations' capability; subscribes to normalised live liquidation events. */
+  subscribeLiquidations?(instrument: string, listener: LiquidationsListener): LiquidationsSubscription
 }
