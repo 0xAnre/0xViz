@@ -2,6 +2,8 @@ import { parseWorkspaceConfig, serializeWorkspaceConfig } from '../core/storage.
 import { WORKSPACE_FORMAT_VERSION, createWorkspace, type JsonObject, type JsonValue, type Screen, type WidgetConfig, type Workspace } from '../core/model.ts'
 import type { StoredContainer } from '../layoutStorage.ts'
 import { validateCompatibility, type CompatibilityReport, type MetadataLookup, type ModuleRequirement } from '../validation/validator.ts'
+import type { DrawingRecord } from '../../contracts/index.ts'
+import { parseDrawingScopes, serializeDrawingScopes } from '../drawings/index.ts'
 /** Versioned JSON-based local share format; no account, server or network request is involved. */
 export const SHARE_FORMAT = '0xviz-share', SHARE_FORMAT_VERSION = 1
 export type ShareKind = 'widget' | 'workspace'
@@ -75,11 +77,33 @@ function sanitizeWidgetShare(container: StoredContainer, widget: WidgetConfig, o
   if (!validated || !parsedContainer || !parsedWidget || validated.screens[0].widgets.length !== 1) throw new ShareError('Invalid widget share payload.')
   return { container: parsedContainer, widget: parsedWidget }
 }
+function sanitizeDrawings(raw: unknown, options: SanitizeOptions, removed: string[]): JsonObject {
+  const scopes: Record<string, readonly DrawingRecord[]> = {}
+  for (const [scopeId, records] of Object.entries(parseDrawingScopes(raw))) {
+    let key: string
+    try { key = safeId(scopeId, options) } catch { removed.push(`workspace.settings.drawings.${scopeId}`); continue }
+    const safe: DrawingRecord[] = []
+    for (const record of records) {
+      try {
+        const id = safeId(record.id, options), toolId = safeId(record.toolId, options)
+        const settings = sanitizeSettings(record.settings, options, removed, `workspace.settings.drawings.${key}.${id}.settings`) as unknown as DrawingRecord['settings']
+        safe.push({ ...record, id, toolId, settings })
+      } catch { removed.push(`workspace.settings.drawings.${key}.${record.id}`) }
+    }
+    if (safe.length > 0) scopes[key] = safe
+  }
+  return serializeDrawingScopes(scopes)
+}
+function sanitizeWorkspaceSettings(settings: JsonObject, options: SanitizeOptions, removed: string[]): JsonObject {
+  const { drawings, ...rest } = settings
+  const clean = sanitizeSettings(rest, options, removed, 'workspace.settings')
+  return drawings === undefined ? clean : { ...clean, drawings: sanitizeDrawings(drawings, options, removed) }
+}
 function sanitizeWorkspace(workspace: Workspace, options: SanitizeOptions, removed: string[]): Workspace {
   if (!isRecord(workspace) || !Array.isArray(workspace.screens)) throw new ShareError('Malformed workspace share payload.')
   const clean: Workspace = {
     id: safeId(workspace.id, options), name: safeText(workspace.name, 'Workspace', options, removed, 'workspace.name'),
-    settings: sanitizeSettings(workspace.settings, options, removed, 'workspace.settings'),
+    settings: sanitizeWorkspaceSettings(workspace.settings, options, removed),
     screens: (workspace.screens as readonly Screen[]).map((screen) => ({
       id: safeId(screen.id, options),
       layout: { containers: screen.layout.containers.map((c) => ({ id: safeId(c.id, options), title: safeText(c.title, 'Widget', options, removed, `layout.${safeId(c.id, options)}.title`), x: c.x, y: c.y, w: c.w, h: c.h })), stackOrder: [...screen.layout.stackOrder] },
