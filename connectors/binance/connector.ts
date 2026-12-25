@@ -4,13 +4,19 @@ import type {
   CandlesSubscription,
   Connector,
   DataCapability,
+  DataType,
+  FundingRate,
   ModuleIdentity,
+  OpenInterest,
   Timeframe,
   Trade,
   TradesListener,
   TradesSubscription,
 } from '../../contracts/index.ts'
 import { TIMEFRAMES } from '../../contracts/index.ts'
+import { createCcxtLazyLoader } from '../shared/ccxtLoader.ts'
+import type { BinanceUsdmDerivativeDataType } from './derivatives.ts'
+import { createSharedDerivativeStream, startPollingUpstream } from './derivatives.ts'
 
 /** Stable identity; mirrors the static registry metadata record for the connector. */
 export const BINANCE_USDM_IDENTITY: ModuleIdentity = {
@@ -21,6 +27,18 @@ export const BINANCE_USDM_IDENTITY: ModuleIdentity = {
 export const BINANCE_USDM_AVAILABLE_DATA: readonly DataCapability[] = [
   { dataType: 'trades', instruments: ['BTCUSDT'] },
   { dataType: 'candles', instruments: ['BTCUSDT'] },
+]
+
+/** Extended capabilities: base Connector data plus declared #65 Open Interest and Funding Rate for BTCUSDT. */
+export type BinanceUsdmExtendedDataType = DataType | BinanceUsdmDerivativeDataType
+export interface BinanceUsdmExtendedDataCapability {
+  readonly dataType: BinanceUsdmExtendedDataType
+  readonly instruments: readonly string[]
+}
+export const BINANCE_USDM_EXTENDED_AVAILABLE_DATA: readonly BinanceUsdmExtendedDataCapability[] = [
+  ...BINANCE_USDM_AVAILABLE_DATA,
+  { dataType: 'openInterest', instruments: ['BTCUSDT'] },
+  { dataType: 'fundingRate', instruments: ['BTCUSDT'] },
 ]
 
 const INSTRUMENT = 'BTCUSDT'
@@ -34,6 +52,9 @@ export interface BinanceUsdmExchange {
   fetchOHLCV(symbol: string, timeframe: string): Promise<readonly unknown[]>
   watchOHLCV(symbol: string, timeframe: string): Promise<readonly unknown[]>
   unWatchOHLCV?(symbol: string, timeframe?: string): Promise<unknown>
+  // CCXT unified REST snapshots for the derivative capabilities.
+  fetchOpenInterest?(symbol: string): Promise<unknown>
+  fetchFundingRate?(symbol: string): Promise<unknown>
   close?(): Promise<unknown>
 }
 
@@ -41,15 +62,33 @@ export interface BinanceUsdmConnectorOptions {
   /** Test seams: CCXT client factory and reconnect delay in milliseconds per zero-based attempt. */
   createExchange?: () => Promise<BinanceUsdmExchange>
   reconnectDelayMs?: (attempt: number) => number
+  /** Test seam: poll interval in milliseconds for Open Interest and Funding Rate snapshots (default 30 s). */
+  pollIntervalMs?: () => number
+}
+
+/** Open Interest and Funding Rate callbacks plus idempotent unsubscribe handles. */
+export interface OpenInterestListener { onOpenInterest(openInterest: OpenInterest): void; onError?(error: unknown): void }
+export interface OpenInterestSubscription { unsubscribe(): void }
+export interface FundingRateListener { onFundingRate(fundingRate: FundingRate): void; onError?(error: unknown): void }
+export interface FundingRateSubscription { unsubscribe(): void }
+
+/** Extended Connector contract with declared #65 Open Interest and Funding Rate capabilities. */
+export interface BinanceUsdmConnector extends Connector {
+  readonly extendedAvailableData: readonly BinanceUsdmExtendedDataCapability[]
+  subscribeOpenInterest(instrument: string, listener: OpenInterestListener): OpenInterestSubscription
+  subscribeFundingRate(instrument: string, listener: FundingRateListener): FundingRateSubscription
 }
 
 const defaultReconnectDelayMs = (attempt: number): number => Math.min(30_000, 1000 * 2 ** Math.min(attempt, 5))
+// CCXT binanceusdm supports fetchOpenInterest/fetchFundingRate snapshots but has no watchOpenInterest/watchFundingRate; bounded polling stays CCXT First.
+const defaultPollIntervalMs = (): number => 30_000
 
-/** Lazily loads only the CCXT Pro Binance USD-M module at subscribe time. */
+/** Lazy loader for the CCXT Pro Binance USD-M module; the dynamic import runs only at first use (#66 shared loader). */
+const binanceUsdmLoader = createCcxtLazyLoader<BinanceUsdmExchange>(() => import('ccxt/pro/binanceusdm.js'), { enableRateLimit: true })
+
+/** Lazily creates a CCXT Pro Binance USD-M client at stream or fetch use time. */
 async function defaultCreateExchange(): Promise<BinanceUsdmExchange> {
-  const module = await import('ccxt/pro/binanceusdm.js')
-  const BinanceUsdm = module.default as unknown as new (config?: Record<string, unknown>) => BinanceUsdmExchange
-  const exchange = new BinanceUsdm({ enableRateLimit: true })
+  const exchange = await binanceUsdmLoader.create()
   const unwatch = exchange.unWatchOHLCV?.bind(exchange), closeExchange = exchange.close?.bind(exchange)
   let pendingUnwatch: Promise<unknown> | undefined
   // CCXT's async unWatch sends after close() otherwise; settle unsubscribe first (bounded fallback).
@@ -136,13 +175,62 @@ export function normaliseCcxtCandle(raw: unknown, instrument: string, timeframe:
   return { openTime, closeTime, venue: VENUE, symbol: INSTRUMENT, timeframe, open, high, low, close, volume }
 }
 
-export function createBinanceUsdmConnector(options: BinanceUsdmConnectorOptions = {}): Connector {
+function finiteNumber(value: unknown): number | null {
+  if (typeof value !== 'number' && typeof value !== 'string') return null
+  if (typeof value === 'string' && value.trim() === '') return null
+  const numberValue = typeof value === 'number' ? value : Number(value)
+  return Number.isFinite(numberValue) ? numberValue : null
+}
+function isTimestamp(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+/** Maps one CCXT unified Open Interest snapshot to the #65 contract, dropping malformed values. */
+export function normaliseCcxtOpenInterest(raw: unknown, instrument: string): OpenInterest | null {
+  if (instrument !== INSTRUMENT || typeof raw !== 'object' || raw === null) return null
+  const candidate = raw as Record<string, unknown>, timestamp = candidate.timestamp
+  const openInterestAmount = nonNegativeNumber(candidate.openInterestAmount)
+  if (candidate.symbol !== CCXT_SYMBOL || !isTimestamp(timestamp) || openInterestAmount === null) return null
+  const observation: OpenInterest = { timestamp, venue: VENUE, symbol: instrument, openInterestAmount }
+  const value = candidate.openInterestValue
+  if (value === undefined || value === null) return observation
+  const openInterestValue = nonNegativeNumber(value)
+  if (openInterestValue === null) return null
+  observation.openInterestValue = openInterestValue
+  return observation
+}
+
+/** Maps one CCXT unified Funding Rate snapshot to the #65 contract; CCXT exposes Binance nextFundingTime as fundingTimestamp. */
+export function normaliseCcxtFundingRate(raw: unknown, instrument: string): FundingRate | null {
+  if (instrument !== INSTRUMENT || typeof raw !== 'object' || raw === null) return null
+  const candidate = raw as Record<string, unknown>, timestamp = candidate.timestamp
+  const fundingRate = finiteNumber(candidate.fundingRate)
+  if (candidate.symbol !== CCXT_SYMBOL || !isTimestamp(timestamp) || fundingRate === null) return null
+  const observation: FundingRate = { timestamp, venue: VENUE, symbol: instrument, fundingRate }
+  const nextFundingTime = candidate.nextFundingTimestamp ?? candidate.fundingTimestamp
+  if (nextFundingTime === undefined || nextFundingTime === null) return observation
+  if (!isTimestamp(nextFundingTime)) return null
+  observation.nextFundingTime = nextFundingTime
+  return observation
+}
+
+export function createBinanceUsdmConnector(options: BinanceUsdmConnectorOptions = {}): BinanceUsdmConnector {
   const createExchange = options.createExchange ?? defaultCreateExchange
   const reconnectDelayMs = options.reconnectDelayMs ?? defaultReconnectDelayMs
+  const pollIntervalMs = options.pollIntervalMs ?? defaultPollIntervalMs
+  const subscribeOpenInterestStreams = createSharedDerivativeStream<OpenInterestListener>(BINANCE_USDM_IDENTITY.id, 'openInterest')
+  const subscribeFundingRateStreams = createSharedDerivativeStream<FundingRateListener>(BINANCE_USDM_IDENTITY.id, 'fundingRate')
+  // CCXT First: binanceusdm declares fetchOpenInterest and fetchFundingRate support, so no native fallback is required.
+  const fetchSnapshot = (client: BinanceUsdmExchange, method: 'fetchOpenInterest' | 'fetchFundingRate'): Promise<unknown> => {
+    const fetcher = client[method]
+    if (typeof fetcher !== 'function') throw new Error(`CCXT ${method} is unavailable for ${BINANCE_USDM_IDENTITY.id}.`)
+    return fetcher.call(client, CCXT_SYMBOL)
+  }
 
   return {
     identity: BINANCE_USDM_IDENTITY,
     availableData: BINANCE_USDM_AVAILABLE_DATA,
+    extendedAvailableData: BINANCE_USDM_EXTENDED_AVAILABLE_DATA,
     subscribeTrades(instrument: string, listener: TradesListener): TradesSubscription {
       if (instrument !== INSTRUMENT) throw new Error(`Unsupported instrument "${instrument}" for ${BINANCE_USDM_IDENTITY.id}.`)
       let active = true
@@ -321,8 +409,22 @@ export function createBinanceUsdmConnector(options: BinanceUsdmConnectorOptions 
         },
       }
     },
+    subscribeOpenInterest(instrument: string, listener: OpenInterestListener): OpenInterestSubscription {
+      if (instrument !== INSTRUMENT) throw new Error(`Unsupported instrument "${instrument}" for ${BINANCE_USDM_IDENTITY.id}.`)
+      return subscribeOpenInterestStreams<OpenInterest>(instrument, listener, (deliver, notifyError) => startPollingUpstream<BinanceUsdmExchange, OpenInterest>({
+        createExchange, fetch: (client) => fetchSnapshot(client, 'fetchOpenInterest'), normalise: (raw) => normaliseCcxtOpenInterest(raw, instrument),
+        deliver, notifyError, reconnectDelayMs, pollIntervalMs,
+      }), (current, observation) => current.onOpenInterest(observation))
+    },
+    subscribeFundingRate(instrument: string, listener: FundingRateListener): FundingRateSubscription {
+      if (instrument !== INSTRUMENT) throw new Error(`Unsupported instrument "${instrument}" for ${BINANCE_USDM_IDENTITY.id}.`)
+      return subscribeFundingRateStreams<FundingRate>(instrument, listener, (deliver, notifyError) => startPollingUpstream<BinanceUsdmExchange, FundingRate>({
+        createExchange, fetch: (client) => fetchSnapshot(client, 'fetchFundingRate'), normalise: (raw) => normaliseCcxtFundingRate(raw, instrument),
+        deliver, notifyError, reconnectDelayMs, pollIntervalMs,
+      }), (current, observation) => current.onFundingRate(observation))
+    },
   }
 }
 
-/** Backwards-compatible alias from the Trades-only connector; now exposes the full Connector. */
+/** Backwards-compatible alias from the Trades-only connector; now exposes the full extended connector. */
 export const createBinanceUsdmTradesConnector = createBinanceUsdmConnector
