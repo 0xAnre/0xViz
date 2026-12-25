@@ -21,7 +21,7 @@ function parseSettings(value: unknown): AnalysisSettings | null {
   if (!isRecord(value)) return null
   const settings: Record<string, string | number | boolean> = {}
   for (const [key, entry] of Object.entries(value)) {
-    if (!key || key === '__proto__' || !(typeof entry === 'string' || typeof entry === 'boolean' || isFiniteNumber(entry))) return null
+    if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype' || !(typeof entry === 'string' || typeof entry === 'boolean' || isFiniteNumber(entry))) return null
     settings[key] = entry
   }
   return settings
