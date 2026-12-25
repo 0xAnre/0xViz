@@ -1,5 +1,6 @@
 import { XIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
+import { CandlestickChartTool } from '@/tools/candlestick/CandlestickChartTool'
 import { CompatibilityWarning } from '@/ui/compatibility'
 import { devPreviewRequirements } from '@/ui/compatibility/devPreview'
 import { validateCompatibility, type ModuleRequirement } from '@/workspace/validation/validator'
@@ -30,6 +31,8 @@ export function Container({ id, title, onClose, onInteract, requirements, childr
     : undefined
   const effectiveRequirements = requirements ?? previewRequirements
   const report = effectiveRequirements?.length ? validateCompatibility({ modules: effectiveRequirements }) : null
+  const tool = title === CandlestickChartTool.identity.displayName || title === CandlestickChartTool.identity.id ? CandlestickChartTool : undefined
+  const ToolHeader = tool?.header, ToolBody = tool?.body
 
   return (
     <section
@@ -41,7 +44,8 @@ export function Container({ id, title, onClose, onInteract, requirements, childr
       <header
         className={`${CONTAINER_DRAG_HANDLE_CLASS} flex shrink-0 cursor-grab items-center gap-1.5 px-2 pb-1 pt-1.5 active:cursor-grabbing`}
       >
-        <h2 className="min-w-0 max-w-[30%] shrink truncate text-xs font-semibold">{title}</h2>
+        <h2 className={`min-w-0 ${ToolHeader ? 'max-w-[24%]' : 'max-w-[30%]'} shrink truncate text-xs font-semibold`}>{title}</h2>
+        {ToolHeader && <div className="flex min-w-0 flex-1 items-center"><ToolHeader instanceId={id} /></div>}
         <div className="ml-auto shrink-0">
           <button
             type="button"
@@ -58,7 +62,7 @@ export function Container({ id, title, onClose, onInteract, requirements, childr
         className="min-h-0 flex-1 overflow-auto px-2 pb-2 pt-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {report && <CompatibilityWarning report={report} />}
-        {children}
+        {children ?? (ToolBody ? <ToolBody instanceId={id} /> : null)}
       </div>
     </section>
   )

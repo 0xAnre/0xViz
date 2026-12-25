@@ -28,9 +28,14 @@ try {
   const { listCatalog, filterCatalog, getCatalogEntry, formatCapability, serializeCatalog, MODULE_TYPE_LABELS } = catalog
 
   const entries = listCatalog(moduleRegistry)
-  eq(entries.length, 2, 'catalog lists every installed metadata record')
-  same(entries.map((entry: any) => entry.id), ['kpi-card', 'binance-usdm'], 'catalog order is canonical: type then ID')
-  const kpi = entries[0]
+  eq(entries.length, 3, 'catalog lists every installed metadata record')
+  same(entries.map((entry: any) => entry.id), ['candlestick-chart', 'kpi-card', 'binance-usdm'], 'catalog order is canonical: type then ID')
+  const candlestick = entries[0]
+  eq(candlestick.type, 'tool', 'Candlestick Chart type matches registry')
+  eq(candlestick.displayName, 'Candlestick Chart', 'Candlestick Chart display name matches registry')
+  same(candlestick.capabilities, [{ dataType: 'candles', instruments: ['BTCUSDT'] }], 'Candlestick Chart capabilities match registry')
+  same(candlestick.dataTypes, ['candles'], 'Candlestick Chart data types derive from capabilities')
+  const kpi = entries[1]
   eq(kpi.type, 'tool', 'KPI Card type matches registry')
   eq(kpi.displayName, 'KPI Card', 'KPI Card display name matches registry')
   eq(kpi.version, '0.1.0', 'KPI Card version matches registry')
@@ -39,16 +44,17 @@ try {
   same(kpi.dataTypes, ['trades'], 'KPI Card data types derive from capabilities')
   check(kpi.capabilities[0] !== MODULE_METADATA[0].capabilities[0], 'catalog copies capability records')
   check(kpi.capabilities[0].instruments !== MODULE_METADATA[0].capabilities[0].instruments, 'catalog copies instrument lists')
-  same(entries[1].capabilities, MODULE_METADATA[1].capabilities, 'connector capabilities match registry')
-  same(entries[1].dataTypes, ['trades'], 'connector available data types derive from capabilities')
+  same(entries[2].capabilities, MODULE_METADATA[2].capabilities, 'connector capabilities match registry')
+  same(entries[2].dataTypes, ['trades', 'candles'], 'connector available data types derive from capabilities')
 
   const metadataOnly = { list: (type?: any) => moduleRegistry.list(type) }
-  same(listCatalog(metadataOnly).map((entry: any) => entry.id), ['kpi-card', 'binance-usdm'], 'catalog reads only registry.list metadata')
-  same(listCatalog(moduleRegistry, { type: 'tool' }).map((entry: any) => entry.id), ['kpi-card'], 'type filter narrows to tools')
+  same(listCatalog(metadataOnly).map((entry: any) => entry.id), ['candlestick-chart', 'kpi-card', 'binance-usdm'], 'catalog reads only registry.list metadata')
+  same(listCatalog(moduleRegistry, { type: 'tool' }).map((entry: any) => entry.id), ['candlestick-chart', 'kpi-card'], 'type filter narrows to tools')
   same(listCatalog(moduleRegistry, { type: 'indicator' }), [], 'type filter with no matches returns empty')
   same(listCatalog(moduleRegistry, { dataType: 'trades' }).map((entry: any) => entry.id), ['kpi-card', 'binance-usdm'], 'data type filter matches declared data')
-  same(listCatalog(moduleRegistry, { dataType: 'candles' }), [], 'unknown data type filter returns empty')
+  same(listCatalog(moduleRegistry, { dataType: 'candles' }).map((entry: any) => entry.id), ['candlestick-chart', 'binance-usdm'], 'candles data type filter matches declared data')
   same(listCatalog(moduleRegistry, { type: 'connector', dataType: 'trades' }).map((entry: any) => entry.id), ['binance-usdm'], 'combined filters intersect')
+  same(listCatalog(moduleRegistry, { type: 'connector', dataType: 'candles' }).map((entry: any) => entry.id), ['binance-usdm'], 'combined candle filter intersects')
 
   const tool: ToolMetadata = {
     id: 'candles-tool', displayName: 'Candles Tool', type: 'tool', version: '2.0.0', author: 'Test Author',
@@ -85,9 +91,9 @@ try {
   eq(serializeCatalog(entries), serialized, 'serialisation is repeatable')
   eq(serializeCatalog([...entries].reverse()), serialized, 'serialisation canonicalises entry order')
   const parsed = JSON.parse(serialized)
-  same(parsed.map((entry: any) => entry.id), ['kpi-card', 'binance-usdm'], 'serialised catalog lists modules')
+  same(parsed.map((entry: any) => entry.id), ['candlestick-chart', 'kpi-card', 'binance-usdm'], 'serialised catalog lists modules')
   same(Object.keys(parsed[0]), ['id', 'displayName', 'type', 'version', 'author', 'capabilities', 'dataTypes'], 'serialised fields are stable')
-  same(parsed[0].capabilities, [{ dataType: 'trades', instruments: ['BTCUSDT'] }], 'serialised capabilities match registry shape')
+  same(parsed[0].capabilities, [{ dataType: 'candles', instruments: ['BTCUSDT'] }], 'serialised capabilities match registry shape')
 
   const emptyRegistry = createModuleRegistry([])
   const emptyEntries = listCatalog(emptyRegistry)
@@ -100,11 +106,11 @@ try {
 
   const html = render(CapabilitiesCatalog, { entries, onClose: () => {} })
   check(html.includes('aria-label="Capabilities catalog"') && html.includes('<h2') && html.includes('Capabilities catalog'), 'catalog renders a labelled region and heading')
-  check(html.includes('data-catalog-entry="kpi-card"') && html.includes('data-catalog-entry="binance-usdm"'), 'catalog renders each installed module')
+  check(html.includes('data-catalog-entry="candlestick-chart"') && html.includes('data-catalog-entry="kpi-card"') && html.includes('data-catalog-entry="binance-usdm"'), 'catalog renders each installed module')
   check(html.includes('KPI Card') && html.includes('kpi-card') && html.includes('0.1.0') && html.includes('0xViz'), 'catalog renders module identity fields')
-  check(html.includes('trades: BTCUSDT') && html.includes('data-catalog-capability'), 'catalog renders declared capabilities')
+  check(html.includes('trades: BTCUSDT') && html.includes('candles: BTCUSDT') && html.includes('data-catalog-capability'), 'catalog renders declared capabilities')
   check(html.includes('Supported data types') && html.includes('Available data types'), 'catalog labels supported and available data types')
-  check(html.includes('role="status"') && html.includes('2 of 2 modules'), 'catalog renders a result count status')
+  check(html.includes('role="status"') && html.includes('3 of 3 modules'), 'catalog renders a result count status')
   check(html.includes('aria-label="Close capabilities catalog"'), 'catalog exposes a labelled close action')
   check(html.includes('bg-card') && html.includes('text-card-foreground') && html.includes('text-muted-foreground') && html.includes('ring-foreground/10'), 'catalog uses semantic theme classes')
   const emptyHtml = render(CapabilitiesCatalog, { entries: [] })

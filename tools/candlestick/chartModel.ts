@@ -1,0 +1,78 @@
+import type { Candle, CandleSeriesRequest, ConnectorMetadata, ModuleMetadata, Timeframe } from '../../contracts/index.ts'
+export const CANDLESTICK_CHART_ID = 'candlestick-chart'
+export const CHART_LABEL_OPACITY = 0.5
+export const INSTRUMENT_LABELS: Readonly<Record<string, string>> = { BTCUSDT: 'BTCUSDT USD-M perpetual' }
+export interface ChartSelection { connectorId: string; instrument: string; timeframe: Timeframe | '' }
+export const EMPTY_SELECTION: ChartSelection = Object.freeze({ connectorId: '', instrument: '', timeframe: '' })
+export type SelectionField = 'connectorId' | 'instrument' | 'timeframe'
+export interface MetadataRegistry { list(type?: 'connector'): readonly ModuleMetadata[]; checkCompatibility(toolId: string, connectorId: string): { compatible: boolean } }
+
+export function applySelection(current: ChartSelection, field: SelectionField, value: string): ChartSelection {
+  if (field === 'connectorId') return { connectorId: value, instrument: '', timeframe: '' }
+  if (field === 'instrument') return { ...current, instrument: value, timeframe: '' }
+  return { ...current, timeframe: value as Timeframe | '' }
+}
+/** Plan §7.2.1 order: Exchange → Symbol → Timeframe; Indicators/Tools stay dimmed in this slice. */
+export function menuAvailability(selection: ChartSelection) {
+  return { exchange: true, symbol: selection.connectorId !== '', timeframe: selection.connectorId !== '' && selection.instrument !== '', indicators: false, tools: false }
+}
+/** Connector options read from registry metadata only, filtered by compatibility. */
+export const compatibleConnectors = (registry: MetadataRegistry): ConnectorMetadata[] =>
+  registry.list('connector').filter((record): record is ConnectorMetadata =>
+    record.type === 'connector' && registry.checkCompatibility(CANDLESTICK_CHART_ID, record.id).compatible)
+export const instrumentsFor = (connector: ConnectorMetadata | undefined): readonly string[] =>
+  connector?.capabilities.find((capability) => capability.dataType === 'candles')?.instruments ?? []
+export const instrumentLabel = (instrument: string): string => INSTRUMENT_LABELS[instrument] ?? instrument
+/** Complete candle-series request, or undefined until all three menu choices are made. */
+export function selectionRequest(selection: ChartSelection): CandleSeriesRequest | undefined {
+  if (!selection.connectorId || !selection.instrument || !selection.timeframe) return undefined
+  return { connectorId: selection.connectorId, dataType: 'candles', instrument: selection.instrument, timeframe: selection.timeframe }
+}
+
+function oklchToRgb(lightness: number, chroma: number, hue: number): string {
+  const rad = (hue * Math.PI) / 180, a = chroma * Math.cos(rad), b = chroma * Math.sin(rad)
+  const l = (lightness + 0.3963377774 * a + 0.2158037573 * b) ** 3
+  const m = (lightness - 0.1055613458 * a - 0.0638541728 * b) ** 3
+  const s = (lightness - 0.0894841775 * a - 1.291485548 * b) ** 3
+  const linear = [4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s, -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s, -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s]
+  const bytes = linear.map((value) => {
+    const abs = Math.abs(value)
+    const srgb = abs > 0.0031308 ? Math.sign(value) * (1.055 * abs ** (1 / 2.4) - 0.055) : 12.92 * value
+    return Math.round(Math.min(1, Math.max(0, srgb)) * 255)
+  })
+  return `rgb(${bytes.join(', ')})`
+}
+/** Resolves the CSS colour forms used by the seven theme token blocks (oklch, hex, transparent). */
+export function cssColorToRgb(raw: string): string | null {
+  const value = raw.trim()
+  if (!value) return null
+  if (/^transparent$/i.test(value)) return 'transparent'
+  const hex = /^#([0-9a-f]{6})$/i.exec(value)
+  if (hex) {
+    const n = Number.parseInt(hex[1], 16)
+    return `rgb(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255})`
+  }
+  const oklch = /^oklch\(\s*([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s*\)$/i.exec(value)
+  return oklch ? oklchToRgb(Number(oklch[1]), Number(oklch[2]), Number(oklch[3])) : /^rgba?\(/i.test(value) ? value : null
+}
+export function alphaColor(color: string, opacity: number): string {
+  const rgb = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/i.exec(color.trim())
+  return rgb ? `rgba(${rgb[1]}, ${rgb[2]}, ${rgb[3]}, ${opacity})` : color
+}
+export interface ChartColorInput { background: string; foreground: string; mutedForeground: string; up: string; down: string }
+export interface ChartColors { background: string; text: string; labelText: string; crosshair: string; up: string; down: string }
+/** 0xDeck chart chrome: --chart-background, muted axes at 50 %, foreground crosshair at 50 %, --up/--down candles. */
+export function chartColors(input: ChartColorInput): ChartColors {
+  const background = cssColorToRgb(input.background) ?? 'transparent'
+  const text = cssColorToRgb(input.foreground) ?? '#d4d4d8'
+  const label = cssColorToRgb(input.mutedForeground) ?? '#a1a1aa'
+  return {
+    background, text, labelText: alphaColor(label, CHART_LABEL_OPACITY), crosshair: alphaColor(text, CHART_LABEL_OPACITY),
+    up: cssColorToRgb(input.up) ?? '#dbdbdb', down: cssColorToRgb(input.down) ?? '#808080',
+  }
+}
+export interface ChartCandlePoint { time: number; open: number; high: number; low: number; close: number }
+/** Maps Candle open times from UTC milliseconds to Lightweight Charts UTC seconds. */
+export function toChartCandles(candles: readonly Candle[]): ChartCandlePoint[] {
+  return candles.map(({ openTime, open, high, low, close }) => ({ time: Math.floor(openTime / 1000), open, high, low, close }))
+}

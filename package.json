@@ -10,6 +10,7 @@
     "preview": "vite preview",
     "test:connector": "node connectors/binance/connector.test.ts",
     "test:visualizations": "node ui/visualizations/visualizations.test.ts",
+    "test:candlestick": "node tools/candlestick/candlestick.test.ts",
     "typecheck:connector": "tsc --ignoreConfig --noEmit --strict --target ES2022 --module ESNext --moduleResolution bundler --lib ES2022,DOM,DOM.Iterable --allowImportingTsExtensions --isolatedModules --moduleDetection force --skipLibCheck --noUnusedLocals --noUnusedParameters --noFallthroughCasesInSwitch connectors/binance/connector.ts connectors/binance/connector.test.ts"
   },
   "overrides": {
@@ -23,6 +24,7 @@
     "d3-array": "3.2.5",
     "d3-scale": "4.0.3",
     "d3-shape": "3.2.1",
+    "lightweight-charts": "5.4.0",
     "lucide-react": "^1.96.0",
     "radix-ui": "^1.9.1",
     "react": "^19.3.1",

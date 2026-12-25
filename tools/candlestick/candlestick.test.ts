@@ -1,0 +1,70 @@
+/** Deterministic candlestick checks (menu flow, shared series requests, colours, candle mapping, metadata, lazy imports). */
+import { readFileSync } from 'node:fs'
+import { TIMEFRAMES, candleSeriesKey, type Candle } from '../../contracts/index.ts'
+import { MODULE_METADATA, moduleRegistry } from '../../app/modules.ts'
+import {
+  CANDLESTICK_CHART_ID, EMPTY_SELECTION, alphaColor, applySelection, chartColors, compatibleConnectors,
+  cssColorToRgb, instrumentLabel, instrumentsFor, menuAvailability, selectionRequest, toChartCandles,
+} from './chartModel.ts'
+
+let checks = 0
+function check(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(`FAIL: ${message}`)
+  checks += 1
+}
+const eq = (actual: unknown, expected: unknown, message: string) =>
+  check(actual === expected, `${message} (expected ${String(expected)}, got ${String(actual)})`)
+const same = (actual: unknown, expected: unknown, message: string) => eq(JSON.stringify(actual), JSON.stringify(expected), message)
+same(menuAvailability(EMPTY_SELECTION), { exchange: true, symbol: false, timeframe: false, indicators: false, tools: false }, 'blank chart enables Exchange only')
+const exchanged = applySelection(EMPTY_SELECTION, 'connectorId', 'binance-usdm')
+same(menuAvailability(exchanged), { exchange: true, symbol: true, timeframe: false, indicators: false, tools: false }, 'Exchange enables Symbol')
+const instrumented = applySelection(exchanged, 'instrument', 'BTCUSDT')
+same(menuAvailability(instrumented), { exchange: true, symbol: true, timeframe: true, indicators: false, tools: false }, 'Symbol enables Timeframe')
+eq(selectionRequest(instrumented), undefined, 'missing Timeframe has no request')
+const complete = { connectorId: 'binance-usdm', instrument: 'BTCUSDT', timeframe: '15m' as const }
+same(selectionRequest(complete), { connectorId: 'binance-usdm', dataType: 'candles', instrument: 'BTCUSDT', timeframe: '15m' }, 'complete selection builds a candle request')
+same(applySelection(complete, 'instrument', 'BTCUSDT'), { connectorId: 'binance-usdm', instrument: 'BTCUSDT', timeframe: '' }, 'changing Symbol resets Timeframe')
+same(applySelection(complete, 'connectorId', 'binance-usdm'), { connectorId: 'binance-usdm', instrument: '', timeframe: '' }, 'changing Exchange resets Symbol and Timeframe')
+
+const connectors = compatibleConnectors(moduleRegistry)
+same(connectors.map((record) => record.id), ['binance-usdm'], 'metadata compatibility lists Binance USD-M')
+same(instrumentsFor(connectors[0]), ['BTCUSDT'], 'connector metadata declares BTCUSDT candles')
+eq(instrumentLabel('BTCUSDT'), 'BTCUSDT USD-M perpetual', 'symbol label names USD-M perpetual')
+
+eq(TIMEFRAMES.length, 9, 'nine approved timeframes')
+const keys = new Set(TIMEFRAMES.map((timeframe) => {
+  const request = selectionRequest({ ...complete, timeframe })
+  check(request?.timeframe === timeframe, `request built for ${timeframe}`)
+  return candleSeriesKey(request!)
+}))
+eq(keys.size, 9, 'each timeframe has a distinct shared-series key')
+eq(candleSeriesKey(selectionRequest(complete)!), candleSeriesKey(selectionRequest({ ...complete })!), 'matching selections share one series key')
+
+const candle: Candle = { openTime: 1798158540000, closeTime: 1798158599999, venue: 'binance-usdm', symbol: 'BTCUSDT', timeframe: '1m', open: 10, high: 11, low: 9, close: 10.5, volume: 2 }
+const nextCandle: Candle = { ...candle, openTime: 1798158600000, closeTime: 1798158659999, open: 10.5, high: 12, low: 10, close: 11.5, volume: 3 }
+same(toChartCandles([candle, nextCandle]), [{ time: 1798158540, open: 10, high: 11, low: 9, close: 10.5 }, { time: 1798158600, open: 10.5, high: 12, low: 10, close: 11.5 }], 'candles map to UTC seconds preserving OHLC order')
+same(toChartCandles([]), [], 'empty history maps to empty chart data')
+
+eq(cssColorToRgb('#fdf6e3'), 'rgb(253, 246, 227)', 'cream hex resolves to rgb')
+eq(cssColorToRgb('oklch(1 0 0)'), 'rgb(255, 255, 255)', 'white oklch resolves to rgb')
+eq(alphaColor('rgb(10, 20, 30)', 0.5), 'rgba(10, 20, 30, 0.5)', 'alpha folds into rgb')
+const dark = chartColors({ background: 'transparent', foreground: 'oklch(0.985 0 0)', mutedForeground: 'oklch(0.708 0 0)', up: 'oklch(0.87 0 0)', down: 'oklch(0.704 0.191 22.216)' })
+eq(dark.background, 'transparent', 'dark chart background is transparent')
+check(dark.labelText.startsWith('rgba(') && dark.labelText.endsWith(', 0.5)'), 'axis label ink is muted foreground at 50%')
+check(dark.crosshair.startsWith('rgba(') && dark.crosshair.endsWith(', 0.5)'), 'crosshair ink is foreground at 50%')
+check(dark.up.startsWith('rgb(') && dark.down.startsWith('rgb(') && dark.up !== dark.down, 'up/down candle tokens resolve distinctly')
+const cream = chartColors({ background: '#fdf6e3', foreground: 'oklch(0.27 0.022 55)', mutedForeground: 'oklch(0.47 0.028 60)', up: 'oklch(0.5 0.11 152)', down: 'oklch(0.48 0.185 27.5)' })
+eq(cream.background, 'rgb(253, 246, 227)', 'cream chart background is cream')
+
+const metadata = MODULE_METADATA.find((record) => record.id === CANDLESTICK_CHART_ID)
+check(metadata?.type === 'tool' && metadata.displayName === 'Candlestick Chart' && metadata.version === '0.1.0' && metadata.author === '0xViz', 'Candlestick Chart metadata registered')
+same(metadata?.capabilities, [{ dataType: 'candles', instruments: ['BTCUSDT'] }], 'metadata declares candles BTCUSDT')
+check(JSON.stringify(moduleRegistry.get('binance-usdm')?.capabilities).includes('"candles"'), 'Binance USD-M declares candles')
+const toolSource = readFileSync(new URL('./CandlestickChartTool.tsx', import.meta.url), 'utf8')
+const runtimeSource = toolSource.replace(/import type[\s\S]*?from 'lightweight-charts'\n/, '')
+check(!runtimeSource.includes("from 'lightweight-charts'"), 'no static lightweight-charts runtime import')
+check(toolSource.includes("import('lightweight-charts')"), 'Lightweight Charts is dynamically imported')
+check(!/(?:from|import\()\s*['"]ccxt/i.test(toolSource), 'chart Tool has no CCXT import')
+const modulesSource = readFileSync(new URL('../../app/modules.ts', import.meta.url), 'utf8')
+check(!modulesSource.includes('lightweight-charts') && !modulesSource.includes('CandlestickChartTool'), 'menu metadata loads no chart implementation or library')
+console.log(`PASS: candlestick chart checks (${checks} assertions)`)

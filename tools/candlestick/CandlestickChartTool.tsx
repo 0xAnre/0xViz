@@ -1,0 +1,202 @@
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import type { CandlestickData, CandlestickSeriesPartialOptions, ChartOptions, DeepPartial, IChartApi, ISeriesApi, Time } from 'lightweight-charts'
+import { TIMEFRAMES, candleSeriesKey, type Tool, type ToolViewProps } from '../../contracts/index.ts'
+import { moduleRegistry } from '../../app/modules.ts'
+import { createBinanceUsdmConnector } from '../../connectors/binance/connector.ts'
+import { createCandlesEngine } from '../../engine/index.ts'
+import {
+  EMPTY_SELECTION, applySelection, chartColors, compatibleConnectors, instrumentLabel, instrumentsFor,
+  menuAvailability, selectionRequest, toChartCandles, type ChartColors, type ChartSelection, type SelectionField,
+} from './chartModel.ts'
+
+type LightweightChartsModule = typeof import('lightweight-charts')
+type ChartStatus = 'empty' | 'loading' | 'live' | 'error'
+
+/** One shared candle-series engine backed by the lazy-CCXT Binance connector. */
+const candlesEngine = createCandlesEngine([createBinanceUsdmConnector()])
+
+const TRADINGVIEW_URL = 'https://www.tradingview.com/'
+const ATTRIBUTION_TEXT = 'TradingView Lightweight Charts™ · Copyright (с) 2025 TradingView, Inc.'
+const MENU_CLASS = 'h-5 max-w-[7.5rem] min-w-0 rounded-sm border border-border bg-popover px-1 text-[0.65rem] text-popover-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-40'
+const STATUS_LABELS: Record<ChartStatus, string> = { empty: 'Empty', loading: 'Loading', live: 'Live', error: 'Error' }
+const STATUS_DOTS: Record<ChartStatus, string> = { empty: 'bg-muted-foreground', loading: 'bg-chart-2', live: 'bg-up', error: 'bg-down' }
+
+// Per-Container chart widget state shared by the Tool Header menus and Body.
+const selections = new Map<string, ChartSelection>()
+const selectionListeners = new Map<string, Set<() => void>>()
+const subscribeSelection = (instanceId: string, listener: () => void) => {
+  const listeners = selectionListeners.get(instanceId) ?? new Set<() => void>()
+  listeners.add(listener)
+  selectionListeners.set(instanceId, listeners)
+  return () => { listeners.delete(listener); if (listeners.size === 0) selectionListeners.delete(instanceId) }
+}
+function useChartSelection(instanceId: string) {
+  const subscribe = useCallback((listener: () => void) => subscribeSelection(instanceId, listener), [instanceId])
+  const selection = useSyncExternalStore(subscribe, () => selections.get(instanceId) ?? EMPTY_SELECTION, () => EMPTY_SELECTION)
+  const update = useCallback((field: SelectionField, value: string) => {
+    selections.set(instanceId, applySelection(selections.get(instanceId) ?? EMPTY_SELECTION, field, value))
+    for (const listener of selectionListeners.get(instanceId) ?? []) listener()
+  }, [instanceId])
+  return [selection, update] as const
+}
+const stopDrag = (event: { stopPropagation(): void }): void => event.stopPropagation()
+
+/** Tool Header menus: Exchange → Symbol → Timeframe enable in order; Indicators/Tools stay dimmed. */
+export function CandlestickChartHeader({ instanceId }: ToolViewProps) {
+  const [selection, update] = useChartSelection(instanceId)
+  const enabled = menuAvailability(selection)
+  const connectors = compatibleConnectors(moduleRegistry)
+  const instruments = instrumentsFor(connectors.find((record) => record.id === selection.connectorId))
+  return (
+    <div data-chart-controls="" className="flex min-w-0 flex-wrap items-center gap-1" onMouseDown={stopDrag} onTouchStart={stopDrag} onPointerDown={stopDrag}>
+      <select aria-label="Exchange" data-chart-menu="exchange" title="Exchange" className={MENU_CLASS} value={selection.connectorId} disabled={!enabled.exchange} onChange={(event) => update('connectorId', event.target.value)}>
+        <option value="">Exchange</option>
+        {connectors.map((record) => <option key={record.id} value={record.id}>{record.displayName}</option>)}
+      </select>
+      <select aria-label="Symbol" data-chart-menu="symbol" title="Symbol" className={MENU_CLASS} value={selection.instrument} disabled={!enabled.symbol} onChange={(event) => update('instrument', event.target.value)}>
+        <option value="">Symbol</option>
+        {instruments.map((instrument) => <option key={instrument} value={instrument}>{instrumentLabel(instrument)}</option>)}
+      </select>
+      <select aria-label="Timeframe" data-chart-menu="timeframe" title="Timeframe" className={MENU_CLASS} value={selection.timeframe} disabled={!enabled.timeframe} onChange={(event) => update('timeframe', event.target.value)}>
+        <option value="">Timeframe</option>
+        {TIMEFRAMES.map((timeframe) => <option key={timeframe} value={timeframe}>{timeframe}</option>)}
+      </select>
+      <select aria-label="Indicators" data-chart-menu="indicators" title="Indicators (not available yet)" className={MENU_CLASS} value="" disabled onChange={() => {}}><option value="">Indicators</option></select>
+      <select aria-label="Tools" data-chart-menu="tools" title="Tools (not available yet)" className={MENU_CLASS} value="" disabled onChange={() => {}}><option value="">Tools</option></select>
+    </div>
+  )
+}
+
+function readChartColors(): ChartColors {
+  const style = getComputedStyle(document.documentElement)
+  return chartColors({ background: style.getPropertyValue('--chart-background'), foreground: style.getPropertyValue('--foreground'), mutedForeground: style.getPropertyValue('--muted-foreground'), up: style.getPropertyValue('--up'), down: style.getPropertyValue('--down') })
+}
+
+/** 0xDeck chart chrome: theme background, 50 % muted axis ink, dashed 50 % crosshair, native interactions. */
+function chromeOptions(lwc: LightweightChartsModule, colors: ChartColors): DeepPartial<ChartOptions> {
+  const line = { color: colors.crosshair, width: 1 as const, style: lwc.LineStyle.LargeDashed, visible: true, labelVisible: true }
+  return {
+    autoSize: true,
+    layout: { background: { type: lwc.ColorType.Solid, color: colors.background }, textColor: colors.labelText, attributionLogo: true },
+    grid: { vertLines: { visible: false }, horzLines: { visible: false } },
+    rightPriceScale: { textColor: colors.labelText, borderVisible: false }, timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false },
+    crosshair: { mode: lwc.CrosshairMode.Normal, vertLine: line, horzLine: line },
+    handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true },
+    handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: { time: true, price: true }, axisDoubleClickReset: { time: true, price: true } },
+  }
+}
+
+function candleOptions(colors: ChartColors): CandlestickSeriesPartialOptions {
+  return { upColor: colors.up, downColor: colors.down, borderVisible: false, borderUpColor: colors.up, borderDownColor: colors.down, wickUpColor: colors.up, wickDownColor: colors.down }
+}
+
+/** Tool Body: loads Lightweight Charts on chart open and renders the shared candle series. */
+export function CandlestickChartBody({ instanceId }: ToolViewProps) {
+  const [selection] = useChartSelection(instanceId)
+  const request = selectionRequest(selection)
+  const requestKey = request ? candleSeriesKey(request) : ''
+  const hostRef = useRef<HTMLDivElement>(null)
+  const chartRef = useRef<IChartApi | null>(null)
+  const seriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null)
+  const fittedKeyRef = useRef('')
+  const [ready, setReady] = useState(false)
+  const [status, setStatus] = useState<ChartStatus>('empty')
+  const [message, setMessage] = useState('')
+
+  useEffect(() => {
+    const host = hostRef.current
+    if (!host) return
+    let disposed = false
+    let observer: MutationObserver | null = null
+    const publish = (colors: ChartColors) => Object.assign((host as HTMLElement).dataset, { chartBackground: colors.background, chartUp: colors.up, chartDown: colors.down, chartLabel: colors.labelText, chartCrosshair: colors.crosshair })
+    const applyTheme = (chart: IChartApi, series: ISeriesApi<'Candlestick'>, mod: LightweightChartsModule) => {
+      const colors = readChartColors()
+      publish(colors)
+      chart.applyOptions(chromeOptions(mod, colors))
+      series.applyOptions(candleOptions(colors))
+    }
+    void import('lightweight-charts').then((mod) => {
+      if (disposed) return
+      const colors = readChartColors()
+      publish(colors)
+      const chart = mod.createChart(host, { ...chromeOptions(mod, colors), width: Math.max(1, host.clientWidth), height: Math.max(1, host.clientHeight) })
+      const series = chart.addSeries(mod.CandlestickSeries, candleOptions(colors))
+      chartRef.current = chart
+      seriesRef.current = series
+      setReady(true)
+      observer = new MutationObserver(() => applyTheme(chart, series, mod))
+      observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+    }, () => {
+      if (disposed) return
+      setStatus('error')
+      setMessage('Chart library failed to load.')
+    })
+    return () => {
+      disposed = true
+      observer?.disconnect()
+      chartRef.current?.remove()
+      chartRef.current = null
+      seriesRef.current = null
+      setReady(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!request) {
+      seriesRef.current?.setData([])
+      hostRef.current?.setAttribute('data-chart-candles', '0')
+      fittedKeyRef.current = ''
+      setStatus('empty'); setMessage('')
+      return
+    }
+    if (!ready) { setStatus('loading'); return }
+    const chart = chartRef.current
+    const series = seriesRef.current
+    if (!chart || !series) return
+    let active = true
+    fittedKeyRef.current = ''
+    series.setData([])
+    hostRef.current?.setAttribute('data-chart-candles', '0')
+    setStatus('loading'); setMessage('')
+    const subscription = candlesEngine.subscribeCandles(request, {
+      onCandles: (candles) => {
+        if (!active) return
+        series.setData(toChartCandles(candles) as unknown as CandlestickData<Time>[])
+        hostRef.current?.setAttribute('data-chart-candles', String(candles.length))
+        if (fittedKeyRef.current !== requestKey) { fittedKeyRef.current = requestKey; chart.timeScale().fitContent() }
+        setStatus('live')
+      },
+      onError: (error) => {
+        if (!active) return
+        setStatus('error'); setMessage(error instanceof Error ? error.message : 'Chart data failed to load.')
+      },
+    })
+    return () => { active = false; subscription.unsubscribe() }
+  }, [requestKey, ready])
+
+  const overlay = status === 'empty' ? 'Select Exchange, Symbol and Timeframe to load candles.' : status === 'loading' ? 'Loading candles…' : status === 'error' ? (message || 'Chart data failed to load.') : ''
+  return (
+    <div data-chart-tool="" data-chart-status={status} className="flex h-full min-h-0 flex-col gap-1">
+      <div className="relative min-h-0 flex-1 overflow-hidden rounded-sm" style={{ backgroundColor: 'var(--chart-background)' }}>
+        <div ref={hostRef} data-chart-canvas="" className="h-full w-full" />
+        {overlay && <p data-chart-overlay="" className="pointer-events-none absolute inset-0 flex items-center justify-center bg-card/70 px-3 text-center text-xs text-muted-foreground">{overlay}</p>}
+      </div>
+      <footer className="flex shrink-0 flex-wrap items-center justify-between gap-x-2 text-[0.6rem] leading-tight text-muted-foreground">
+        <span data-chart-status-label="" role="status" className="inline-flex items-center gap-1">
+          <span aria-hidden="true" className={`inline-block size-1.5 rounded-full ${STATUS_DOTS[status]}`} />
+          {STATUS_LABELS[status]}{status === 'error' && message ? `: ${message}` : ''}
+        </span>
+        <a data-chart-attribution="" href={TRADINGVIEW_URL} target="_blank" rel="noopener noreferrer" className="underline decoration-dotted underline-offset-2 hover:text-foreground">{ATTRIBUTION_TEXT}</a>
+      </footer>
+    </div>
+  )
+}
+
+/** Candlestick Chart Tool implementing the existing Tool contract and static registry metadata. */
+export const CandlestickChartTool: Tool = {
+  identity: { id: 'candlestick-chart', displayName: 'Candlestick Chart', version: '0.1.0', author: '0xViz' },
+  defaultSize: { w: 12, h: 18 },
+  supportedData: [{ dataType: 'candles', instruments: ['BTCUSDT'] }],
+  header: CandlestickChartHeader,
+  body: CandlestickChartBody,
+}
