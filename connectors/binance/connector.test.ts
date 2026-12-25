@@ -1,13 +1,16 @@
 // Deterministic Binance USD-M Trades and Candles connector checks with a mocked CCXT client; no network or CCXT import.
-import type { Candle, Timeframe, Trade } from '../../contracts/index.ts'
+import type { Candle, FundingRate, OpenInterest, Timeframe, Trade } from '../../contracts/index.ts'
 import { TIMEFRAMES } from '../../contracts/index.ts'
 import type { BinanceUsdmExchange } from './connector.ts'
 import {
   BINANCE_USDM_AVAILABLE_DATA,
+  BINANCE_USDM_EXTENDED_AVAILABLE_DATA,
   BINANCE_USDM_IDENTITY,
   createBinanceUsdmConnector,
   createBinanceUsdmTradesConnector,
   normaliseCcxtCandle,
+  normaliseCcxtFundingRate,
+  normaliseCcxtOpenInterest,
   normaliseCcxtTrade,
 } from './connector.ts'
 
@@ -395,6 +398,161 @@ async function candleErrorReconnectCheck(): Promise<void> {
   equal(received.length, 2, 'late candle updates after reconnect unsubscribe are not delivered')
 }
 
+type DerivativeStep =
+  | { type: 'openInterest'; raw: unknown }
+  | { type: 'funding'; raw: unknown }
+  | { type: 'error'; error: unknown }
+  | { type: 'pending' }
+
+function fakeDerivativeExchange(steps: readonly DerivativeStep[] = []) {
+  const calls: string[] = []
+  const pending: Array<(raw: unknown) => void> = []
+  let fetchCalls = 0
+  let closeCalls = 0
+  const next = (): Promise<unknown> => {
+    const step = steps[fetchCalls]
+    fetchCalls += 1
+    if (step?.type === 'openInterest' || step?.type === 'funding') return Promise.resolve(step.raw)
+    if (step?.type === 'error') return Promise.reject(step.error)
+    return new Promise<unknown>((resolve) => { pending.push(resolve) })
+  }
+  const client: BinanceUsdmExchange = {
+    watchTrades() { return Promise.resolve([]) },
+    fetchOHLCV() { return Promise.resolve([]) },
+    watchOHLCV() { return Promise.resolve([]) },
+    fetchOpenInterest(symbol: string) { calls.push(`openInterest:${symbol}`); return next() },
+    fetchFundingRate(symbol: string) { calls.push(`fundingRate:${symbol}`); return next() },
+    close() {
+      closeCalls += 1
+      for (const resolve of pending.splice(0)) resolve(undefined)
+      return Promise.resolve()
+    },
+  }
+  return { client, calls, pending, get fetchCalls() { return fetchCalls }, get closeCalls() { return closeCalls } }
+}
+
+const derivativeTimestamp = 1_700_000_000_000
+const openInterestRaw = { symbol: 'BTC/USDT:USDT', timestamp: derivativeTimestamp, openInterestAmount: 10_659.509, openInterestValue: 446_765_321.5 }
+const expectedOpenInterest: OpenInterest = { timestamp: derivativeTimestamp, venue: 'binance-usdm', symbol: 'BTCUSDT', openInterestAmount: 10_659.509, openInterestValue: 446_765_321.5 }
+const openInterestRawNext = { ...openInterestRaw, timestamp: derivativeTimestamp + 30_000, openInterestAmount: '10700', openInterestValue: '446765321.5' }
+const expectedOpenInterestNext: OpenInterest = { timestamp: derivativeTimestamp + 30_000, venue: 'binance-usdm', symbol: 'BTCUSDT', openInterestAmount: 10_700, openInterestValue: 446_765_321.5 }
+const fundingRaw = { symbol: 'BTC/USDT:USDT', timestamp: derivativeTimestamp, fundingRate: 0.0001, fundingTimestamp: derivativeTimestamp + 28_800_000 }
+const expectedFunding: FundingRate = { timestamp: derivativeTimestamp, venue: 'binance-usdm', symbol: 'BTCUSDT', fundingRate: 0.0001, nextFundingTime: derivativeTimestamp + 28_800_000 }
+const fundingRawNext = { ...fundingRaw, timestamp: derivativeTimestamp + 30_000, fundingRate: '-0.00025', fundingTimestamp: derivativeTimestamp + 30_000 + 28_800_000 }
+const expectedFundingNext: FundingRate = { timestamp: derivativeTimestamp + 30_000, venue: 'binance-usdm', symbol: 'BTCUSDT', fundingRate: -0.00025, nextFundingTime: derivativeTimestamp + 30_000 + 28_800_000 }
+
+async function derivativeMetadataCheck(): Promise<void> {
+  let created = false
+  const connector = createBinanceUsdmConnector({ createExchange: () => { created = true; return Promise.reject(new Error('unexpected')) } })
+  check(connector.extendedAvailableData === BINANCE_USDM_EXTENDED_AVAILABLE_DATA, 'extendedAvailableData exposes the declared derivative capabilities')
+  same(connector.extendedAvailableData, [
+    { dataType: 'trades', instruments: ['BTCUSDT'] }, { dataType: 'candles', instruments: ['BTCUSDT'] },
+    { dataType: 'openInterest', instruments: ['BTCUSDT'] }, { dataType: 'fundingRate', instruments: ['BTCUSDT'] },
+  ], 'extended capabilities declare BTCUSDT trades, candles, openInterest and fundingRate')
+  check(connector.availableData === BINANCE_USDM_AVAILABLE_DATA, 'base availableData stays trades and candles')
+  let rejected = 0
+  try { connector.subscribeOpenInterest('ETHUSDT', { onOpenInterest() {} }) } catch { rejected += 1 }
+  try { connector.subscribeFundingRate('ETHUSDT', { onFundingRate() {} }) } catch { rejected += 1 }
+  equal(rejected, 2, 'Open Interest and Funding Rate reject an undeclared instrument synchronously')
+  equal(created, false, 'creating the connector and rejecting instruments does not start CCXT')
+}
+
+async function derivativeNormalisationCheck(): Promise<void> {
+  same(normaliseCcxtOpenInterest(openInterestRaw, 'BTCUSDT'), expectedOpenInterest, 'CCXT open interest snapshot maps to the OpenInterest contract')
+  same(normaliseCcxtOpenInterest({ ...openInterestRaw, openInterestValue: undefined }, 'BTCUSDT'), {
+    timestamp: derivativeTimestamp, venue: 'binance-usdm', symbol: 'BTCUSDT', openInterestAmount: 10_659.509,
+  }, 'optional openInterestValue is omitted when absent')
+  same(normaliseCcxtOpenInterest(openInterestRawNext, 'BTCUSDT'), expectedOpenInterestNext, 'numeric strings normalise for open interest amount and value')
+  const malformedOpenInterest: unknown[] = [
+    null, 'text', {}, { ...openInterestRaw, symbol: 'ETH/USDT:USDT' }, { ...openInterestRaw, timestamp: -1 },
+    { ...openInterestRaw, timestamp: 1.5 }, { ...openInterestRaw, openInterestAmount: -1 }, { ...openInterestRaw, openInterestAmount: '' },
+    { ...openInterestRaw, openInterestValue: -1 }, { ...openInterestRaw, openInterestValue: 'abc' },
+  ]
+  for (const raw of malformedOpenInterest) equal(normaliseCcxtOpenInterest(raw, 'BTCUSDT'), null, 'malformed or undeclared open interest is dropped')
+  equal(normaliseCcxtOpenInterest(openInterestRaw, 'ETHUSDT'), null, 'open interest normaliser rejects an undeclared instrument')
+  same(normaliseCcxtFundingRate(fundingRaw, 'BTCUSDT'), expectedFunding, 'CCXT funding rate snapshot maps to the FundingRate contract')
+  same(normaliseCcxtFundingRate({ ...fundingRaw, nextFundingTimestamp: derivativeTimestamp + 30_000_000 }, 'BTCUSDT'), { ...expectedFunding, nextFundingTime: derivativeTimestamp + 30_000_000 }, 'nextFundingTimestamp wins when present')
+  same(normaliseCcxtFundingRate({ ...fundingRaw, fundingTimestamp: undefined, fundingRate: '-0.00025' }, 'BTCUSDT'), { timestamp: derivativeTimestamp, venue: 'binance-usdm', symbol: 'BTCUSDT', fundingRate: -0.00025 }, 'optional nextFundingTime is omitted and negative rates normalise')
+  const malformedFunding: unknown[] = [
+    null, 'text', {}, { ...fundingRaw, symbol: 'ETH/USDT:USDT' }, { ...fundingRaw, timestamp: -1 }, { ...fundingRaw, timestamp: 1.5 },
+    { ...fundingRaw, fundingRate: '' }, { ...fundingRaw, fundingRate: 'abc' }, { ...fundingRaw, fundingRate: undefined }, { ...fundingRaw, fundingRate: null },
+    { ...fundingRaw, fundingTimestamp: -1 }, { ...fundingRaw, fundingTimestamp: 1.5 }, { ...fundingRaw, nextFundingTimestamp: 'abc' },
+  ]
+  for (const raw of malformedFunding) equal(normaliseCcxtFundingRate(raw, 'BTCUSDT'), null, 'malformed or undeclared funding rate is dropped')
+  equal(normaliseCcxtFundingRate(fundingRaw, 'ETHUSDT'), null, 'funding rate normaliser rejects an undeclared instrument')
+}
+
+async function openInterestSharingCheck(): Promise<void> {
+  const fake = fakeDerivativeExchange([{ type: 'openInterest', raw: openInterestRaw }])
+  let factoryCalls = 0
+  const connector = createBinanceUsdmConnector({
+    createExchange: () => { factoryCalls += 1; return Promise.resolve(fake.client) },
+    reconnectDelayMs: () => 0,
+    pollIntervalMs: () => 0,
+  })
+  const first: OpenInterest[] = []
+  const second: OpenInterest[] = []
+  const subscriptionA = connector.subscribeOpenInterest('BTCUSDT', { onOpenInterest(observation) { first.push(observation) } })
+  const subscriptionB = connector.subscribeOpenInterest('BTCUSDT', { onOpenInterest(observation) { second.push(observation) } })
+  await tick()
+  equal(factoryCalls, 1, 'shared open-interest subscription reuses one CCXT exchange')
+  equal(fake.calls[0], 'openInterest:BTC/USDT:USDT', 'fetchOpenInterest uses the USD-M BTCUSDT perpetual symbol')
+  same(first, [expectedOpenInterest], 'first open-interest consumer receives the normalised observation')
+  same(second, [expectedOpenInterest], 'second open-interest consumer shares the same upstream observation')
+  equal(fake.pending.length, 1, 'shared open-interest upstream waits for the next poll snapshot')
+  subscriptionA.unsubscribe()
+  subscriptionA.unsubscribe()
+  equal(fake.closeCalls, 0, 'releasing one open-interest consumer keeps the shared upstream active')
+  fake.pending.shift()!(openInterestRawNext)
+  await tick()
+  same(first, [expectedOpenInterest], 'released open-interest consumer receives no further observations')
+  same(second, [expectedOpenInterest, expectedOpenInterestNext], 'remaining open-interest consumer keeps receiving shared observations')
+  subscriptionB.unsubscribe()
+  subscriptionB.unsubscribe()
+  await tick()
+  equal(fake.closeCalls, 1, 'last open-interest unsubscribe closes the shared CCXT client once')
+  equal(factoryCalls, 1, 'shared open-interest stream never recreates the exchange')
+}
+
+async function fundingRateStreamCheck(): Promise<void> {
+  const boom = new Error('funding snapshot failed')
+  const failed = fakeDerivativeExchange([{ type: 'error', error: boom }])
+  const recovered = fakeDerivativeExchange([{ type: 'funding', raw: fundingRaw }])
+  const errors: unknown[] = []
+  const first: FundingRate[] = []
+  const second: FundingRate[] = []
+  let factoryCalls = 0
+  const connector = createBinanceUsdmConnector({
+    createExchange: () => { factoryCalls += 1; return Promise.resolve(factoryCalls === 1 ? failed.client : recovered.client) },
+    reconnectDelayMs: () => 0,
+    pollIntervalMs: () => 0,
+  })
+  const subscriptionA = connector.subscribeFundingRate('BTCUSDT', {
+    onFundingRate(observation) { first.push(observation) },
+    onError(error) { errors.push(error); throw new Error('onError listener failure must not break reconnect') },
+  })
+  await tick()
+  equal(factoryCalls, 2, 'funding error recreates the CCXT exchange before reconnecting')
+  equal(failed.closeCalls, 1, 'failed funding client is closed before reconnect')
+  same(errors, [boom], 'funding transport error reported once through onError')
+  equal(recovered.calls[0], 'fundingRate:BTC/USDT:USDT', 'fetchFundingRate uses the USD-M BTCUSDT perpetual symbol')
+  same(first, [expectedFunding], 'funding rate resumes after reconnect and normalises to the contract')
+  const subscriptionB = connector.subscribeFundingRate('BTCUSDT', { onFundingRate(observation) { second.push(observation) } })
+  equal(factoryCalls, 2, 'second funding consumer shares the active upstream')
+  equal(recovered.pending.length, 1, 'shared funding upstream waits for the next poll snapshot')
+  recovered.pending.shift()!(fundingRawNext)
+  await tick()
+  same(first, [expectedFunding, expectedFundingNext], 'first funding consumer receives the shared update')
+  same(second, [expectedFundingNext], 'second funding consumer shares the upstream stream')
+  subscriptionA.unsubscribe()
+  equal(recovered.closeCalls, 0, 'releasing one funding consumer keeps the shared upstream active')
+  subscriptionB.unsubscribe()
+  subscriptionB.unsubscribe()
+  await tick()
+  equal(recovered.closeCalls, 1, 'last funding unsubscribe closes the shared CCXT client once')
+  equal(factoryCalls, 2, 'shared funding stream never recreates the recovered exchange')
+}
+
 async function main(): Promise<void> {
   await metadataCheck()
   await normalisationCheck()
@@ -406,6 +564,10 @@ async function main(): Promise<void> {
   await candleHistoryCheck()
   await candleStreamCheck()
   await candleErrorReconnectCheck()
+  await derivativeMetadataCheck()
+  await derivativeNormalisationCheck()
+  await openInterestSharingCheck()
+  await fundingRateStreamCheck()
   console.log(`PASS: binance connector checks (${checks} assertions)`)
 }
 
