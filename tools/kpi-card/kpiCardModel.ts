@@ -117,6 +117,14 @@ export function classifyKpiSeries(snapshot: KpiSeriesSnapshotLike | undefined): 
 export function kpiSeriesPrices(snapshot: KpiSeriesSnapshotLike | undefined): number[] {
   return snapshot ? snapshot.samples.map((sample) => sample.price) : []
 }
+export interface KpiSeriesState { readonly status: KpiCardStatus; readonly snapshot?: KpiSeriesSnapshotLike; readonly message?: string }
+/** Delivery guard: first error sticks for initial sync, a later trade clears it and resyncs, stopped listeners stay isolated. */
+export function createKpiSeriesListener(apply: (state: KpiSeriesState) => void) {
+  let active = true, failed = false
+  const trade = (snapshot?: KpiSeriesSnapshotLike): void => { if (active) { failed = false; apply({ status: classifyKpiSeries(snapshot), snapshot }) } }
+  const error = (error: unknown, snapshot?: KpiSeriesSnapshotLike): void => { if (active && !failed) { failed = true; apply({ status: 'error', snapshot, message: error instanceof Error ? error.message : undefined }) } }
+  return { get syncAllowed(): boolean { return active && !failed }, trade, error, stop: () => { active = false } }
+}
 const LAST_PRICE_FORMAT = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 /** Deterministic USDT Last Price formatting; non-finite values stay an em dash. */
 export function formatLastPrice(price: number): string {

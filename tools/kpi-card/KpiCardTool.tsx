@@ -2,15 +2,15 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import type { Tool, ToolViewProps } from '../../contracts/index.ts'
 import { moduleRegistry } from '../../app/modules.ts'
 import { createBinanceUsdmConnector } from '../../connectors/binance/connector.ts'
-import { createTradesEngine, type TradesSeriesSnapshot } from '../../engine/index.ts'
+import { createTradesEngine } from '../../engine/index.ts'
 import { KpiCard } from '../../ui/visualizations/KpiCard.tsx'
 import type { SparklineVariant } from '../../ui/visualizations/sparklineGeometry.ts'
 import {
   DEFAULT_SPARKLINE_VARIANT, EMPTY_KPI_CARD_SELECTION, KPI_CARD_ID, KPI_CARD_NAME, KPI_CARD_SUPPORTED_DATA, KPI_MENU_REASONS,
   KPI_STATUS_LABELS, KPI_STATUS_MESSAGES, LAST_PRICE_LABEL, MIN_SPARKLINE_POINTS, SPARKLINE_VARIANT_OPTIONS, applyKpiSelection,
-  classifyKpiSeries, formatLastPrice, kpiConnectorOptions, kpiDataTypeOptions, kpiInstrumentOptions, kpiMenuAvailability,
-  kpiRequestKey, kpiSelectionRequest, kpiSeriesPrices, kpiValueOptions, parseSparklineVariant,
-  type KpiCardSelection, type KpiCardSelectionField, type KpiCardStatus, type KpiOption,
+  formatLastPrice, kpiConnectorOptions, kpiDataTypeOptions, kpiInstrumentOptions, kpiMenuAvailability,
+  kpiRequestKey, kpiSelectionRequest, kpiSeriesPrices, kpiValueOptions, parseSparklineVariant, createKpiSeriesListener,
+  type KpiCardSelection, type KpiCardSelectionField, type KpiCardStatus, type KpiOption, type KpiSeriesState,
 } from './kpiCardModel.ts'
 
 /** One shared Trades engine; the lazy-CCXT connector opens no exchange connection until the first selection. */
@@ -70,8 +70,6 @@ export function KpiCardHeader({ instanceId }: ToolViewProps) {
   )
 }
 
-interface KpiSeriesState { status: KpiCardStatus; snapshot?: TradesSeriesSnapshot; message?: string }
-
 /** Tool Body: consumes the shared bounded Trades series once per stream and renders the KpiCard/Sparkline. */
 export function KpiCardBody({ instanceId }: ToolViewProps) {
   const [state] = useKpiWidgetState(instanceId)
@@ -82,22 +80,11 @@ export function KpiCardBody({ instanceId }: ToolViewProps) {
 
   useEffect(() => {
     if (!request) { setSeries({ status: 'empty' }); return }
-    let active = true, failed = false
-    const sync = () => {
-      if (!active || failed) return
-      const snapshot = tradesEngine.getTradesSeries(request)
-      setSeries({ status: classifyKpiSeries(snapshot), snapshot })
-    }
-    const subscription = tradesEngine.subscribeTrades(request, {
-      onTrade: sync,
-      onError: (error) => {
-        if (!active || failed) return
-        failed = true
-        setSeries({ status: 'error', snapshot: tradesEngine.getTradesSeries(request), message: error instanceof Error ? error.message : undefined })
-      },
-    })
-    if (!failed) sync()
-    return () => { active = false; subscription.unsubscribe() }
+    const listener = createKpiSeriesListener(setSeries)
+    const snapshot = () => tradesEngine.getTradesSeries(request)
+    const subscription = tradesEngine.subscribeTrades(request, { onTrade: () => listener.trade(snapshot()), onError: (error) => listener.error(error, snapshot()) })
+    if (listener.syncAllowed) listener.trade(snapshot())
+    return () => { listener.stop(); subscription.unsubscribe() }
   }, [requestKey])
 
   const snapshot = series.snapshot

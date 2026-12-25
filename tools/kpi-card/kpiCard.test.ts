@@ -8,7 +8,7 @@ import {
   KPI_STATUS_MESSAGES, LAST_PRICE_LABEL, LAST_PRICE_VALUE, MIN_SPARKLINE_POINTS, SPARKLINE_VARIANTS, SPARKLINE_VARIANT_OPTIONS,
   applyKpiSelection, classifyKpiSeries, formatLastPrice, isSparklineVariant, kpiConnectorOptions, kpiDataTypeOptions,
   kpiInstrumentOptions, kpiMenuAvailability, kpiRequestKey, kpiSelectionRequest, kpiSeriesPrices, kpiValueOptions,
-  parseSparklineVariant, sparklineVariantLabel,
+  parseSparklineVariant, sparklineVariantLabel, createKpiSeriesListener, type KpiSeriesState,
 } from './kpiCardModel.ts'
 
 let checks = 0
@@ -82,6 +82,19 @@ eq(MIN_SPARKLINE_POINTS, 2, 'Sparkline needs at least two points')
 same(kpiSeriesPrices({ samples: [{ price: 1 }, { price: 2 }], lastPrice: 2 }), [1, 2], 'series prices preserve sample order')
 same(kpiSeriesPrices(undefined), [], 'inactive series has no prices')
 check(KPI_STATUS_MESSAGES.loading.length > 0 && KPI_STATUS_MESSAGES.insufficient.includes('Insufficient data') && KPI_STATUS_MESSAGES.error.length > 0, 'loading, insufficient and error states have explicit messages')
+const delivered: KpiSeriesState[] = []
+const listener = createKpiSeriesListener((state) => delivered.push(state))
+listener.error(new Error('upstream down'), undefined)
+check(delivered[0]?.status === 'error' && !listener.syncAllowed, 'source error sets error state and blocks the initial sync')
+listener.error(new Error('still down'), undefined)
+check(delivered.length === 1, 'repeated error before a trade keeps a single error state')
+const recovered = { samples: [{ price: 67000 }, { price: 67100 }], lastPrice: 67100 }
+listener.trade(recovered)
+same(delivered[1], { status: 'live', snapshot: recovered }, 'reconnected trade clears the error and returns to live')
+check(listener.syncAllowed, 'sync is allowed again after a reconnected trade')
+listener.error(new Error('down again'), recovered); eq(delivered[2]?.status, 'error', 'subsequent errors stay reportable after recovery')
+listener.stop(); listener.trade(recovered); listener.error(new Error('ignored'))
+check(delivered.length === 3, 'stopped listener ignores later trades and errors')
 
 const metadata = MODULE_METADATA.find((record) => record.id === KPI_CARD_ID)
 check(metadata?.type === 'tool' && metadata.displayName === KPI_CARD_NAME && metadata.version === '0.1.0' && metadata.author === '0xViz', 'KPI Card metadata stays registered')
