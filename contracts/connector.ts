@@ -2,6 +2,7 @@ import type { Candle, Timeframe } from './candles.ts'
 import type { Liquidation, LiquidationCapability } from './liquidations.ts'
 import type { DataCapability, ModuleIdentity } from './module.ts'
 import type { OrderBook, OrderBookCapability } from './orderBook.ts'
+import type { PriceLevelProfile, PriceLevelsCapability, PriceLevelsSnapshot } from './priceLevels.ts'
 import type { Trade } from './trades.ts'
 
 /** Normalised Trades delivery callbacks for one active subscription. */
@@ -61,6 +62,10 @@ export interface OrderBookSubscription {
   unsubscribe(): void
 }
 
+/** Normalised Price Levels callbacks for one active subscription; unsubscribe is idempotent. */
+export interface PriceLevelsListener { onPriceLevels(snapshot: PriceLevelsSnapshot): void; onError?(error: unknown): void }
+export interface PriceLevelsSubscription { unsubscribe(): void }
+
 /**
  * Connector contract: owns one source's transport, reconnects and normalisation.
  * Connectors never depend on Tools, Canvas or the engine.
@@ -74,6 +79,8 @@ export interface Connector {
   readonly orderBookAvailableData?: readonly OrderBookCapability[]
   /** Declared extended Liquidations capabilities and instruments this Connector can supply. */
   readonly liquidationAvailableData?: readonly LiquidationCapability[]
+  /** Declared extended Price Levels capabilities, instruments and supported profiles. */
+  readonly priceLevelsAvailableData?: readonly PriceLevelsCapability[]
   /**
    * Subscribes to normalised Trades for one declared instrument.
    * Never called for an instrument outside `availableData`.
@@ -94,4 +101,6 @@ export interface Connector {
   subscribeOrderBook?(instrument: string, listener: OrderBookListener): OrderBookSubscription
   /** Required when this Connector declares a 'liquidations' capability; subscribes to normalised live liquidation events. */
   subscribeLiquidations?(instrument: string, listener: LiquidationsListener): LiquidationsSubscription
+  /** Required when this Connector declares a 'priceLevels' capability; subscribes to one normalised profile stream. */
+  subscribePriceLevels?(instrument: string, profile: PriceLevelProfile, listener: PriceLevelsListener): PriceLevelsSubscription
 }
