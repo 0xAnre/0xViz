@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en" data-theme="neutral" class="dark" style="color-scheme: dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:," />
+    <title>0xViz wallet picker preview harness</title>
+    <script>
+      window.__vizPreviewErrors = []; window.__vizPreviewEvents = [];
+      addEventListener('error', (event) => window.__vizPreviewErrors.push(String(event.message || event.error || 'error')));
+      addEventListener('unhandledrejection', (event) => window.__vizPreviewErrors.push(String(event.reason || 'unhandledrejection')));
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <!-- Non-shipped local preview only (Vite dev URL /ui/wallet-picker/preview.html); never imported by app/. -->
+    <script type="module">
+      import { createElement as h, StrictMode, useEffect } from 'react'
+      import { createRoot } from 'react-dom/client'
+      import '/app/app.css'
+      import { THEME_IDS } from '/workspace/appearance/index.ts'
+      import { saveWalletSelection } from '/workspace/wallets/index.ts'
+      import { WalletPicker } from '/ui/wallet-picker/WalletPicker.tsx'
+      import { createWalletPickerController } from '/ui/wallet-picker/controller.ts'
+      const ADDRESS = '0x000000000000000000000000000000000000dEaD'
+      // Preview-only deterministic in-memory storage; never reads or writes browser storage.
+      const memoryStorage = (initial = '') => { let raw = initial; return { getItem: () => (raw === '' ? null : raw), setItem: (_key, value) => { raw = value } } }
+      const seededStorage = (venue, address) => { const storage = memoryStorage(); saveWalletSelection({ venue, address }, storage); return storage }
+      const record = (name) => (selection) => window.__vizPreviewEvents.push({ name, selection })
+      const empty = createWalletPickerController({ storage: memoryStorage(), onChange: record('empty') })
+      const saved = createWalletPickerController({ storage: seededStorage('hyperliquid', ADDRESS), onChange: record('saved') })
+      const venueSwitch = createWalletPickerController({ storage: seededStorage('hyperliquid', ADDRESS), onChange: record('venue-switch') })
+      venueSwitch.setVenue('lighter')
+      const invalid = createWalletPickerController({ storage: memoryStorage(), onChange: record('invalid') })
+      invalid.setAddress('0x1234'); invalid.save()
+      const rejectedKey = createWalletPickerController({ storage: memoryStorage(), onChange: record('rejected-key') })
+      rejectedKey.setAddress(`0x${'1'.repeat(64)}`); rejectedKey.save()
+      const states = [['empty', 'Empty', empty], ['saved', 'Saved', saved], ['venue-switch', 'Venue switch (draft)', venueSwitch], ['invalid', 'Invalid address', invalid], ['rejected-key', 'Rejected private key', rejectedKey]]
+      const section = 'mb-4 rounded-lg bg-background p-3 text-foreground ring-1 ring-foreground/10'
+      window.__vizWalletPickerPreview = { snapshot: () => states.map(([name, , controller]) => ({ name, state: controller.getState() })) }
+      function Preview() {
+        useEffect(() => { document.documentElement.dataset.previewReady = 'true' }, [])
+        return h('div', { 'data-wallet-picker-preview': '', className: 'min-h-screen overflow-auto bg-background p-4 text-foreground' },
+          h('p', { 'data-preview-status': '', className: 'mb-3 text-xs text-muted-foreground' }, 'Wallet picker preview harness · 7 themes · empty / saved / venue-switch / invalid / rejected private key · preview-only in-memory storage, zero network'),
+          ...THEME_IDS.map((theme) => h('section', { key: theme, 'data-theme': theme, 'data-preview-theme': theme, className: section },
+            h('h2', { className: 'mb-2 text-xs font-semibold' }, theme),
+            h('div', { className: 'grid gap-3 md:grid-cols-2' },
+              ...states.map(([stateName, label, controller]) => h('div', { key: stateName, 'data-preview-state': stateName },
+                h('p', { className: 'mb-2 text-[0.7rem] text-muted-foreground' }, label),
+                h(WalletPicker, { controller })))))))
+      }
+      createRoot(document.getElementById('root')).render(h(StrictMode, null, h(Preview)))
+    </script>
+  </body>
+</html>
