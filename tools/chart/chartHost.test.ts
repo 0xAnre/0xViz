@@ -55,5 +55,5 @@ check(!hostSource.replace(/import type[\s\S]*?from 'lightweight-charts'\n/, '').
 check(hostSource.includes('pane.moveTo(') && hostSource.includes('.setHeight(') && hostSource.includes('pane.addSeries(') && !/\b(?:ema|rsi|vwap|liquidation)\b/i.test(hostSource), 'analysis host uses generic native pane APIs with no per-feature conditions')
 check(hostSource.includes('import.meta.env.DEV') && hostSource.includes('__vizChartTestHarness') && hostSource.includes('drawing: chartDrawingHost'), 'preview harness and drawing hooks are DEV-only/generic')
 same(CHART_ANALYSIS_MODULES.indicators.map((indicator) => indicator.identity.id), ['cvd', 'ema', 'order-book-imbalance', 'rolling-vwap', 'rolling-vwap-distance', 'rsi', 'time-based-vwap'], 'static registration table installs every indicator in metadata order')
-same(CHART_ANALYSIS_MODULES.drawingTools, [], 'drawing tools stay separate until their registration task')
+same(CHART_ANALYSIS_MODULES.drawingTools.map((tool) => tool.identity.id), ['line', 'rectangle', 'anchored-vwap', 'fixed-range-volume-profile'], 'static registration table installs all four drawing tools')
 console.log(`PASS: chart analysis host checks (${checks} assertions)`)

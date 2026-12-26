@@ -3,8 +3,10 @@ import type { IChartApi, IPaneApi, ISeriesApi, MouseEventParams, SeriesType, Tim
 import type { AnalysisSeries, AnalysisSeriesDescriptor, Drawing, DrawingPoint, DrawingSelection, DrawingTool } from '../../contracts/index.ts'
 import { appendDrawingAnchor, movePaneLayer, orderedPaneSlots, seriesForDescriptor, toAnalysisChartData, type ChartLayerSeries } from './chartHost.ts'
 type LightweightChartsModule = typeof import('lightweight-charts')
-export interface ChartAnalysisState { readonly layers: readonly ChartLayerSeries[]; readonly activeDrawingToolId: string; readonly drawings: readonly Drawing[]; readonly selection?: DrawingSelection }
-const EMPTY_STATE: ChartAnalysisState = Object.freeze({ layers: [], activeDrawingToolId: '', drawings: [] })
+export interface ChartDrawingViewState { readonly status: 'idle' | 'drawing' | 'ready' | 'error'; readonly message: string; readonly pendingAnchors: number; readonly persisted: number }
+export interface ChartAnalysisState { readonly layers: readonly ChartLayerSeries[]; readonly activeDrawingToolId: string; readonly drawings: readonly Drawing[]; readonly selection?: DrawingSelection; readonly drawingView: ChartDrawingViewState }
+const EMPTY_DRAWING_VIEW: ChartDrawingViewState = Object.freeze({ status: 'idle', message: '', pendingAnchors: 0, persisted: 0 })
+const EMPTY_STATE: ChartAnalysisState = Object.freeze({ layers: [], activeDrawingToolId: '', drawings: [], drawingView: EMPTY_DRAWING_VIEW })
 const states = new Map<string, ChartAnalysisState>()
 const listeners = new Map<string, Set<() => void>>()
 export function chartAnalysisState(instanceId: string): ChartAnalysisState { return states.get(instanceId) ?? EMPTY_STATE }
@@ -41,12 +43,21 @@ export function reorderAnalysisLayer(instanceId: string, layerId: string, direct
 export function setActiveDrawingTool(instanceId: string, toolId: string): void { updateAnalysis(instanceId, (state) => ({ ...state, activeDrawingToolId: toolId })) }
 export function addAnalysisDrawing(instanceId: string, drawing: Drawing): void { updateAnalysis(instanceId, (state) => ({ ...state, drawings: [...state.drawings, drawing] })) }
 export function selectAnalysisDrawing(instanceId: string, selection: DrawingSelection | undefined): void { updateAnalysis(instanceId, (state) => ({ ...state, selection })) }
+/** Atomically mirrors the per-chart drawing store snapshot and UI view into shared analysis state. */
+export function setAnalysisDrawingState(instanceId: string, drawings: readonly Drawing[], selection: DrawingSelection | undefined, activeDrawingToolId: string, drawingView: ChartDrawingViewState): void {
+  updateAnalysis(instanceId, (state) => {
+    const sameSelection = state.selection === selection || (state.selection !== undefined && selection !== undefined && state.selection.drawingId === selection.drawingId && state.selection.handleId === selection.handleId)
+    if (state.drawings === drawings && state.activeDrawingToolId === activeDrawingToolId && state.drawingView === drawingView && sameSelection) return state
+    return { ...state, drawings, selection, activeDrawingToolId, drawingView }
+  })
+}
 export interface AnalysisColors { readonly series: readonly string[]; readonly paneSeparator: string; readonly paneSeparatorHover: string; readonly lineWidth?: number }
 export interface ChartPaneSnapshot { readonly id: string; readonly index: number; readonly height: number }
 export interface ChartDrawingHost {
   toPoint(x: number, y: number): DrawingPoint | undefined; toPixel(point: DrawingPoint): { x: number; y: number } | undefined
   onClick(listener: (point: DrawingPoint) => void): () => void
   setActiveTool(tool: DrawingTool | undefined, onCreated: (drawing: Drawing) => void): void
+  onError?(listener: (message: string) => void): () => void
 }
 export interface ChartAnalysisHost {
   applyLayers(layers: readonly ChartLayerSeries[]): void; applyColors(colors: AnalysisColors): void; setPaneHeight(layerId: string, height: number): void
@@ -100,8 +111,13 @@ export function createChartAnalysisHost(options: { chart: IChartApi; priceSeries
     }
   }
   const clickListeners = new Set<(point: DrawingPoint) => void>()
+  const errorListeners = new Set<(message: string) => void>()
   let activeTool: DrawingTool | undefined, onCreated: ((drawing: Drawing) => void) | undefined
   let anchors: readonly DrawingPoint[] = [], drawingSequence = 0
+  const reportError = (error: unknown, fallback: string): void => {
+    const message = error instanceof Error && error.message ? error.message : fallback
+    for (const listener of [...errorListeners]) listener(message)
+  }
   const toPoint = (x: number, y: number): DrawingPoint | undefined => {
     const time = chart.timeScale().coordinateToTime(x), price = priceSeries.coordinateToPrice(y)
     return typeof time === 'number' && price !== null ? { time: Math.round(time * 1000), price } : undefined
@@ -118,21 +134,25 @@ export function createChartAnalysisHost(options: { chart: IChartApi; priceSeries
     const step = appendDrawingAnchor(activeTool, anchors, point)
     anchors = step.anchors
     if (!step.complete) return
-    const drawing = activeTool.create(`${activeTool.identity.id}-${++drawingSequence}`, anchors, activeTool.defaultSettings)
-    anchors = []; onCreated?.(drawing)
+    let drawing: Drawing
+    try { drawing = activeTool.create(`${activeTool.identity.id}-${++drawingSequence}`, anchors, activeTool.defaultSettings) }
+    catch (error) { anchors = []; reportError(error, 'Drawing creation failed.'); return }
+    anchors = []
+    try { onCreated?.(drawing) } catch (error) { reportError(error, 'Drawing creation failed.') }
   }
   chart.subscribeClick(handleClick)
   const drawing: ChartDrawingHost = {
     toPoint, toPixel,
     onClick(listener) { clickListeners.add(listener); return () => { clickListeners.delete(listener) } },
     setActiveTool(tool, created) { activeTool = tool; onCreated = created; anchors = [] },
+    onError(listener) { errorListeners.add(listener); return () => { errorListeners.delete(listener) } },
   }
   return {
     applyLayers, applyColors,
     setPaneHeight: (layerId, height) => layerPanes.get(layerId)?.setHeight(height),
     panes: () => { const byPane = new Map<IPaneApi<Time>, string>(); for (const [id, pane] of layerPanes) byPane.set(pane, id); return chart.panes().map((pane) => ({ id: byPane.get(pane) ?? 'price', index: pane.paneIndex(), height: pane.getHeight() })) },
     drawing,
-    dispose() { chart.unsubscribeClick(handleClick); clickListeners.clear(); entries.clear(); layerPanes.clear() },
+    dispose() { chart.unsubscribeClick(handleClick); clickListeners.clear(); errorListeners.clear(); entries.clear(); layerPanes.clear() },
   }
 }
 const paneReaders = new Map<string, () => readonly ChartPaneSnapshot[]>()

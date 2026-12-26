@@ -41,6 +41,87 @@ function LayerParameterControl({ layer, parameter, value, onSetting }: { layer: 
     </label>
   )
 }
+export interface DrawingSettingControlView {
+  readonly key: string; readonly label: string; readonly kind: 'color' | 'select' | 'number' | 'boolean'
+  readonly value: string | number | boolean; readonly options?: readonly { readonly label: string; readonly value: string | number | boolean }[]
+  readonly min?: number; readonly max?: number; readonly step?: number
+}
+export interface DrawingSurfaceItem {
+  readonly id: string; readonly label: string; readonly visible: boolean; readonly locked: boolean; readonly selected: boolean
+  readonly controls: readonly DrawingSettingControlView[]
+}
+export interface DrawingSurfaceProps {
+  readonly items: readonly DrawingSurfaceItem[]; readonly activeToolId: string; readonly activeToolLabel?: string; readonly pendingAnchors?: number
+  readonly status?: 'idle' | 'drawing' | 'ready' | 'error'; readonly statusLabel?: string; readonly statusMessage?: string; readonly persistedCount?: number
+  readonly onSelect: (id: string) => void; readonly onToggle: (id: string, visible: boolean) => void; readonly onLock: (id: string, locked: boolean) => void
+  readonly onSetting: (id: string, key: string, value: string | number | boolean) => void; readonly onDelete: (id: string) => void
+  readonly onCancelTool: () => void; readonly onReset: () => void
+}
+const DRAWING_STATUS_DOT: Readonly<Record<string, string>> = { drawing: 'bg-chart-2', ready: 'bg-up', error: 'bg-down' }
+function DrawingSettingField({ item, control, onSetting }: { item: DrawingSurfaceItem; control: DrawingSettingControlView; onSetting: (id: string, key: string, value: string | number | boolean) => void }) {
+  const label = control.label
+  if (control.kind === 'boolean') return (
+    <label className="inline-flex items-center gap-0.5" title={`${item.label} ${label}`}>
+      <input type="checkbox" data-drawing-setting={control.key} aria-label={`${item.label} ${label}`} checked={Boolean(control.value)} className="size-2.5 accent-primary" onChange={(event) => onSetting(item.id, control.key, event.target.checked)} />
+      <span>{label}</span>
+    </label>
+  )
+  if (control.kind === 'number') return (
+    <label className="inline-flex items-center gap-0.5" title={`${item.label} ${label}`}>
+      <span className="sr-only">{label}</span>
+      <input type="number" data-drawing-setting={control.key} aria-label={`${item.label} ${label}`} value={typeof control.value === 'number' ? control.value : ''} min={control.min} max={control.max} step={control.step !== undefined ? String(control.step) : 'any'} className={`${FIELD_CLASS} w-14`} onChange={(event) => { const parsed = Number(event.target.value); if (event.target.value !== '' && Number.isFinite(parsed)) onSetting(item.id, control.key, parsed) }} />
+    </label>
+  )
+  return (
+    <label className="inline-flex items-center gap-0.5" title={`${item.label} ${label}`}>
+      <span className="sr-only">{label}</span>
+      <select data-drawing-setting={control.key} aria-label={`${item.label} ${label}`} value={String(control.value)} className={FIELD_CLASS} onChange={(event) => { const option = control.options?.find((candidate) => String(candidate.value) === event.target.value); if (option) onSetting(item.id, control.key, option.value) }}>
+        {(control.options ?? []).map((option) => <option key={String(option.value)} value={String(option.value)}>{option.label}</option>)}
+      </select>
+    </label>
+  )
+}
+/** Generic per-chart drawing surface: active tool, created drawings, selection, visibility, lock, settings, delete and reset. */
+export function DrawingSurface({ items, activeToolId, activeToolLabel, pendingAnchors = 0, status = 'idle', statusLabel, statusMessage, persistedCount, onSelect, onToggle, onLock, onSetting, onDelete, onCancelTool, onReset }: DrawingSurfaceProps) {
+  return (
+    <aside aria-label="Chart drawings" data-chart-drawings="" data-drawing-active-tool={activeToolId} data-drawing-status={status} className="absolute bottom-1 left-1 z-10 flex max-h-[45%] max-w-[70%] flex-col gap-0.5 overflow-auto rounded-sm border border-border bg-popover/90 p-1 text-[0.6rem] leading-tight text-popover-foreground shadow-sm backdrop-blur">
+      <div className="flex min-w-0 flex-wrap items-center gap-1">
+        <span className="shrink-0 font-medium">Drawings</span>
+        {activeToolId !== '' && (
+          <span data-drawing-tool-active="" className="inline-flex items-center gap-1 rounded-sm bg-muted px-1 text-muted-foreground">
+            {`Active: ${activeToolLabel ?? activeToolId}${pendingAnchors > 0 ? ` · ${pendingAnchors}` : ''}`}
+            <button type="button" data-drawing-cancel-tool="" aria-label="Cancel active drawing tool" className={ICON_BUTTON} onClick={onCancelTool}>×</button>
+          </span>
+        )}
+        <button type="button" data-drawing-reset="" aria-label="Clear drawings" className={ICON_BUTTON} onClick={onReset}>Reset</button>
+        {statusLabel && (
+          <span data-drawing-status-label={status} title={statusMessage} className="inline-flex shrink-0 items-center gap-0.5 text-muted-foreground">
+            <span aria-hidden="true" className={`inline-block size-1.5 rounded-full ${DRAWING_STATUS_DOT[status] ?? 'bg-muted-foreground'}`} />{statusLabel}
+          </span>
+        )}
+        {persistedCount !== undefined && <span data-drawing-persisted="" className="shrink-0 text-muted-foreground">{`Saved ${persistedCount}`}</span>}
+        {statusMessage && <span data-drawing-message="" className="min-w-0 truncate text-muted-foreground" title={statusMessage}>{statusMessage}</span>}
+      </div>
+      {items.length === 0
+        ? <span data-drawing-empty="" className="text-muted-foreground">{activeToolId !== '' ? 'Click the chart to place anchors.' : 'No drawings yet.'}</span>
+        : items.map((item) => (
+          <div key={item.id} data-chart-drawing={item.id} data-drawing-selected={item.selected ? 'true' : 'false'} className="flex min-w-0 flex-col gap-0.5">
+            <div className="flex min-w-0 items-center gap-1">
+              <button type="button" data-drawing-select={item.id} aria-label={`Select ${item.label}`} aria-pressed={item.selected} title={item.label} className={`min-w-0 truncate rounded-sm px-1 text-left ${item.selected ? 'bg-muted text-foreground' : 'text-popover-foreground hover:bg-muted'}`} onClick={() => onSelect(item.id)}>{item.label}</button>
+              <label className="flex shrink-0 items-center gap-0.5"><input type="checkbox" data-drawing-visible="" aria-label={`Show ${item.label}`} checked={item.visible} onChange={(event) => onToggle(item.id, event.target.checked)} className="size-2.5 accent-primary" /><span className="sr-only">Visible</span></label>
+              <label className="flex shrink-0 items-center gap-0.5"><input type="checkbox" data-drawing-locked="" aria-label={`Lock ${item.label}`} checked={item.locked} onChange={(event) => onLock(item.id, event.target.checked)} className="size-2.5 accent-primary" /><span className="sr-only">Locked</span></label>
+              <button type="button" data-drawing-delete="" aria-label={`Delete ${item.label}`} className={ICON_BUTTON} onClick={() => onDelete(item.id)}>×</button>
+            </div>
+            {item.controls.length > 0 && (
+              <div data-drawing-settings={item.id} className="flex flex-wrap items-center gap-1 pl-3">
+                {item.controls.map((control) => <DrawingSettingField key={control.key} item={item} control={control} onSetting={onSetting} />)}
+              </div>
+            )}
+          </div>
+        ))}
+    </aside>
+  )
+}
 /** Generic attachment surface listing chart layers with status, settings, visibility, pane order and removal controls. */
 export function LayerSurface({ items, onToggle, onMove, onRemove, onSetting }: LayerSurfaceProps) {
   if (items.length === 0) return null
