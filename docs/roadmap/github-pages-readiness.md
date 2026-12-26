@@ -1,8 +1,9 @@
 # 0xViz GitHub Pages Readiness — `https://0xviz.github.io`
 
-**Snapshot:** `2026-12-26`, candidate `1cd0035031f6c67f529b35ce02d8c056e795be16`. This document records
-readiness only. **No repository transfer or rename, organization change, Pages enablement, workflow dispatch, live
-deployment, release/tag publication or credential handling has been performed.** See
+**Snapshot:** `2026-12-26`, candidate `1cd0035031f6c67f529b35ce02d8c056e795be16` with the approved minimum
+license/notice fixes applied at the PR #140 head. This document records readiness only. **No repository transfer or
+rename, organization change, Pages enablement, workflow dispatch, live deployment, release/tag publication or
+credential handling has been performed.** See
 [release notes](release-notes.md), [release readiness checklist](release-readiness-checklist.md) and the detailed
 [GitHub Pages deployment readiness](../development/deployment/README.md) preparation (`#54` / PR #121).
 
@@ -30,8 +31,13 @@ because they affect remotes, clone URLs, issue/PR links, settings and documentat
 ## Build artifact and static hosting behavior
 
 - Build command: `npm ci` then `npm run build` (`tsc --noEmit && vite build`), writing static HTML, JS, CSS and font
-  assets to `dist/` (1.8 MB at `1cd0035`). The build needs no backend, server runtime, environment variable, secret
-  or extra dependency. `dist/` is Git-ignored and not committed; the workflow uploads `dist/` as the Pages artifact.
+  assets to `dist/` (1.8 MB at the PR #140 license/notice-fix head; same 1.8 MB at `1cd0035`). The build needs no
+  backend, server runtime, environment variable, secret or extra dependency. `dist/` is Git-ignored and not
+  committed; the workflow uploads `dist/` as the Pages artifact.
+- Emitted notice files: the minimal `vite.config.ts` plugin `emit-license-notices` emits `LICENSE` and
+  `THIRD_PARTY_NOTICES.md` into `dist/` as static assets (0.90 kB and 36.45 kB). `cmp LICENSE dist/LICENSE` and
+  `cmp THIRD_PARTY_NOTICES.md dist/THIRD_PARTY_NOTICES.md` both exit 0, so the Pages artifact now carries the
+  MIT-0 license and the complete third-party notices without any workflow change.
 - Base path: `vite.config.ts` sets no `base`, so Vite uses root `/`, matching the organization Pages site at
   `https://0xviz.github.io`. No Vite change is needed for this target.
 - HTTPS/no custom DNS: `https://0xviz.github.io` is the GitHub Pages `github.io` host. No custom domain, `CNAME`
@@ -74,11 +80,16 @@ availability, rate limits, CORS and geographic restrictions.
 
 MIT-0 [LICENSE](../../LICENSE) and [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md) must be preserved and not
 replaced or removed by publication; the chart's TradingView attribution and accessible link must remain present
-when a chart is displayed. The prepared workflow does not copy `LICENSE` or `THIRD_PARTY_NOTICES.md` into `dist/`;
-serving notice files directly from the hosted site needs a separate approved change. Notice coverage gaps for
-non-adapted runtime dependencies are recorded in the
-[release readiness checklist](release-readiness-checklist.md#license-and-notices) and must be resolved in an
-approved change before publication.
+when a chart is displayed. The minimal `vite.config.ts` plugin now emits `LICENSE` and `THIRD_PARTY_NOTICES.md`
+byte-identically into `dist/`, so the prepared workflow's existing `dist/` artifact upload publishes both notice
+files without a workflow change. [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md) covers all 116 runtime
+dependency packages resolved from `package-lock.json` (101 MIT, 11 ISC, 2 Apache-2.0, 1 OFL-1.1, 1 0BSD) with
+copyright notices, license texts and links, and preserves the Bklit, D3 and TradingView Lightweight Charts
+NOTICE attribution unchanged; see the
+[release readiness checklist](release-readiness-checklist.md#license-and-notices). The earlier deployment readiness
+guide (`docs/development/deployment/README.md`) still records the pre-fix behavior that notices are not copied
+into `dist/`; that stale statement is outside this task's approved file scope and needs a separate approved
+documentation update.
 
 ## Explicit user approval gates
 

@@ -3,7 +3,9 @@
 **Status:** provisional release snapshot for the frozen approved 0xViz scope. **NOT MERGE-READY** until the
 remaining integration tasks merge, the candidate is refreshed, required checks are rerun and fresh Tester and
 Reviewer 2 verdicts are obtained on the final PR head. This document does not publish a release, create a tag
-or deploy a site.
+or deploy a site. The approved minimum license/notice fixes (2026-12-26) are applied at the PR #140 head:
+[THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md) covers all 116 runtime dependency packages and the production
+build emits `LICENSE` and `THIRD_PARTY_NOTICES.md` byte-identically into `dist/`.
 
 **Candidate snapshot:** `1cd0035031f6c67f529b35ce02d8c056e795be16` on `main` (2026-12-26). Product scope is
 frozen: no new features, development tasks or refactors. See the [release readiness checklist](release-readiness-checklist.md),
@@ -61,6 +63,9 @@ status is a snapshot and must be rechecked on the final head.
   `#129` and `#130` merge, all required checks rerun, and fresh Tester and Reviewer 2 verdicts obtained on the final
   PR head before the user decides merge.
 - Known limitations are recorded in the [release readiness checklist](release-readiness-checklist.md), including
-  pending integrations, live-network/optional MDV service constraints, documentation and third-party notice gaps,
-  and the open `#55` pre-release sharing-sanitizer review record.
+  pending integrations, live-network/optional MDV service constraints, documentation gaps (user-facing docs and
+  the stale deployment-doc sentence about notices not being copied to `dist/`), and the pending `#77` pre-release
+  sharing-sanitizer fix recorded on `#55`. Third-party notice coverage and `dist/` notice emission are fixed at the
+  PR #140 head: all 116 runtime packages are covered and `dist/LICENSE` and `dist/THIRD_PARTY_NOTICES.md` are
+  byte-identical to the repository files.
 - No official site is published from this repository yet and no release/tag has been created.
