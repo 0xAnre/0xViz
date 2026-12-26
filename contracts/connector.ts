@@ -67,6 +67,17 @@ export interface PriceLevelsListener { onPriceLevels(snapshot: PriceLevelsSnapsh
 export interface PriceLevelsSubscription { unsubscribe(): void }
 
 /**
+ * Optional older-page request for candle history; omitted callers still receive the latest window.
+ * An older page contains only candles strictly older than `before`, so the engine can prepend it.
+ */
+export interface CandleHistoryPageRequest {
+  /** Exclusive upper openTime boundary in epoch milliseconds; only candles with openTime < before qualify. */
+  before: number
+  /** Maximum number of older candles to return for this page; a positive safe integer. */
+  limit: number
+}
+
+/**
  * Connector contract: owns one source's transport, reconnects and normalisation.
  * Connectors never depend on Tools, Canvas or the engine.
  */
@@ -89,9 +100,11 @@ export interface Connector {
   /**
    * Required when this Connector declares a 'candles' capability.
    * Fetches normalised history sorted ascending by openTime with one candle per openTime.
-   * Rejects when history cannot be loaded.
+   * With an `older` page request, returns at most `older.limit` candles strictly older than
+   * `older.before`; without it, the latest history window is unchanged. Rejects when history
+   * cannot be loaded; never returns synthetic candles.
    */
-  fetchCandleHistory?(instrument: string, timeframe: Timeframe): Promise<readonly Candle[]>
+  fetchCandleHistory?(instrument: string, timeframe: Timeframe, older?: CandleHistoryPageRequest): Promise<readonly Candle[]>
   /**
    * Required when this Connector declares a 'candles' capability.
    * Subscribes to normalised live candle updates for one declared instrument and timeframe.

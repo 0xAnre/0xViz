@@ -71,7 +71,7 @@ const VENUE = 'binance-usdm'
 export interface BinanceUsdmExchange {
   watchTrades(symbol: string): Promise<readonly unknown[]>
   unWatchTrades?(symbol: string): Promise<unknown>
-  fetchOHLCV(symbol: string, timeframe: string): Promise<readonly unknown[]>
+  fetchOHLCV(symbol: string, timeframe: string, since?: number, limit?: number): Promise<readonly unknown[]>
   watchOHLCV(symbol: string, timeframe: string): Promise<readonly unknown[]>
   unWatchOHLCV?(symbol: string, timeframe?: string): Promise<unknown>
   watchOrderBook?(symbol: string): Promise<unknown>
@@ -381,17 +381,25 @@ export function createBinanceUsdmConnector(options: BinanceUsdmConnectorOptions 
         },
       }
     },
-    async fetchCandleHistory(instrument: string, timeframe: Timeframe): Promise<readonly Candle[]> {
+    async fetchCandleHistory(instrument: string, timeframe: Timeframe, older?: { before: number; limit: number }): Promise<readonly Candle[]> {
       if (instrument !== INSTRUMENT) throw new Error(`Unsupported instrument "${instrument}" for ${BINANCE_USDM_IDENTITY.id}.`)
       if (!isTimeframe(timeframe)) throw new Error(`Unsupported timeframe "${timeframe}" for ${BINANCE_USDM_IDENTITY.id}.`)
+      if (older !== undefined && (!Number.isSafeInteger(older.before) || older.before < 0 || !Number.isSafeInteger(older.limit) || older.limit <= 0)) {
+        throw new Error(`Invalid older candle page for ${BINANCE_USDM_IDENTITY.id}.`)
+      }
       const client = await createExchange()
       try {
-        const rows = await client.fetchOHLCV(CCXT_SYMBOL, timeframe)
+        // Older pages request CCXT's fetchOHLCV window [before - limit * interval, before) and filter
+        // strictly older than the boundary; callers without a page request keep the latest window.
+        const rows = older === undefined
+          ? await client.fetchOHLCV(CCXT_SYMBOL, timeframe)
+          : await client.fetchOHLCV(CCXT_SYMBOL, timeframe, Math.max(0, older.before - older.limit * TIMEFRAME_MS[timeframe]), older.limit)
         if (!Array.isArray(rows)) throw new Error('CCXT fetchOHLCV returned a non-array response.')
         const byOpenTime = new Map<number, Candle>()
         for (const raw of rows) {
           const candle = normaliseCcxtCandle(raw, INSTRUMENT, timeframe)
-          if (candle !== null) byOpenTime.set(candle.openTime, candle)
+          if (candle === null || (older !== undefined && candle.openTime >= older.before)) continue
+          byOpenTime.set(candle.openTime, candle)
         }
         return [...byOpenTime.values()].sort((a, b) => a.openTime - b.openTime)
       } finally {
