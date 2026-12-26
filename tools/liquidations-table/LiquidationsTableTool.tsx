@@ -6,6 +6,7 @@ import { createBinanceUsdmConnector } from '../../connectors/binance/connector.t
 import { useWidgetRuntime, type WidgetRuntimePatch } from '../../container/widgetRuntime.ts'
 import { createLiquidationsEngine, type LiquidationsEngine } from '../../engine/index.ts'
 import { LiquidationsTable } from '../../ui/liquidations-table/LiquidationsTable.tsx'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../ui/primitives/select.tsx'
 import type { WidgetConfig } from '../../workspace/core/model.ts'
 import {
   EMPTY_LIQUIDATIONS_TABLE_SELECTION, EMPTY_LIQUIDATIONS_TABLE_STATE, LIQUIDATIONS_TABLE_AUTHOR, LIQUIDATIONS_TABLE_ID, LIQUIDATIONS_TABLE_MENU_REASONS,
@@ -96,15 +97,26 @@ export function useLiquidationsTableWidgetState(instanceId: string) {
   }, [instanceId, persistWidget])
   return [state, update] as const
 }
-const MENU_CLASS = 'h-5 max-w-[8.5rem] min-w-0 rounded-sm border border-border bg-popover px-1 text-[0.65rem] text-popover-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-40'
+const SELECT_TRIGGER_CLASS = 'w-[5.25rem] shrink-0 px-1.5'
+const selectLabel = (value: string, placeholder: string, options: readonly LiquidationsTableOption[]): string =>
+  value ? options.find((option) => option.value === value)?.label ?? value : placeholder
 const STATUS_DOTS: Readonly<Record<LiquidationsTableStatus, string>> = { empty: 'bg-muted-foreground', loading: 'bg-chart-2', insufficient: 'bg-chart-2', live: 'bg-up', error: 'bg-down' }
 const stopDrag = (event: { stopPropagation(): void }): void => event.stopPropagation()
 function LiquidationsTableSelect({ menu, label, value, disabled, onChange, options, placeholder, title }: { menu: string; label: string; value: string; disabled?: boolean; onChange: (value: string) => void; options: ReturnType<typeof liquidationsTableConnectorOptions>; placeholder?: string; title?: string }) {
+  const resolvedPlaceholder = placeholder ?? label
   return (
-    <select aria-label={label} data-liquidations-table-menu={menu} title={title ?? label} className={MENU_CLASS} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)}>
-      {placeholder !== undefined && <option value="">{placeholder}</option>}
-      {options.map((option) => <option key={option.value} value={option.value} disabled={option.disabled} title={option.reason}>{option.disabled ? `${option.label} — ${option.reason}` : option.label}</option>)}
-    </select>
+    <Select value={value} disabled={disabled} onValueChange={onChange}>
+      <SelectTrigger aria-label={label} data-liquidations-table-menu={menu} title={title ?? label} size="sm" className={SELECT_TRIGGER_CLASS}>
+        <SelectValue placeholder={resolvedPlaceholder}>{selectLabel(value, resolvedPlaceholder, options)}</SelectValue>
+      </SelectTrigger>
+      <SelectContent position="popper" align="start" sideOffset={4} className="z-[200] max-h-48">
+        {options.map((option) => (
+          <SelectItem key={option.value} value={option.value} disabled={option.disabled} title={option.reason}>
+            {option.disabled ? `${option.label} — ${option.reason}` : option.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   )
 }
 /** Tool Header: Tool (Container title) → Connector → Instrument → Data type → Value. */
@@ -137,7 +149,7 @@ export function LiquidationsTableBody({ instanceId, engine = liquidationsEngine 
     <div data-liquidations-table-tool="" data-liquidations-table-status={status} data-liquidations-table-rows={String(rows.length)} data-liquidations-table-instrument={selection.instrument} className="flex h-full min-h-0 flex-col gap-1">
       {viewRows.length > 0 && <LiquidationsTable rows={viewRows} label={`Latest live ${selection.instrument || 'Liquidations'} Liquidations`} />}
       {message && <p data-liquidations-table-message="" role="status" className="rounded-sm bg-muted/60 px-2 py-1 text-xs text-muted-foreground">{message}</p>}
-      <footer className="flex shrink-0 items-center justify-between gap-2 text-[0.6rem] leading-tight text-muted-foreground">
+      <footer className="flex shrink-0 items-center justify-between gap-2 text-xs leading-tight text-muted-foreground">
         <span data-liquidations-table-status-label="" role="status" className="inline-flex items-center gap-1">
           <span aria-hidden="true" className={`inline-block size-1.5 rounded-full ${STATUS_DOTS[status]}`} />
           {LIQUIDATIONS_TABLE_STATUS_LABELS[status]}{status === 'error' && tableState.message ? `: ${tableState.message}` : ''}
