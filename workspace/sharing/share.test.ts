@@ -326,4 +326,24 @@ const bipHrpOptInDecoded = ok(decodeShare(bipHrpOptIn.code, { includeWalletAddre
 for (const key of Object.keys(bipHrpFixtures)) equal(bipHrpOptInDecoded[key], bipHrpFixtures[key], `wallet opt-in import preserves BIP HRP fixture ${key}`)
 const bipHrpDefaultFromOptIn = ok(decodeShare(bipHrpOptIn.code)).workspace?.settings as JsonObject
 for (const key of Object.keys(bipHrpFixtures)) equal(bipHrpDefaultFromOptIn[key], undefined, `default import still omits opted-in BIP HRP fixture ${key}`)
+// Reviewer 2 fix-round 3: uppercase/initial-uppercase raw handler attributes and lower-prefix mixed-case structured handler keys are rejected; explicit safe keys survive.
+const upperHandlerKeys = ['onmouseEnter', 'onkeyDown', 'oninput', 'onclick']
+const upperHandlerSettings: JsonObject = { keep: 'safe', oneTime: true, onboardComplete: true, safeUpperProse: 'the oneTime and onboardComplete = true flags at 123.4567 decimals',
+  upperDiv: '<div ONMOUSEENTER=doThing()>', upperDiv2: '<div OnMouseEnter=doThing()>', upperAttr: 'ONKEYDOWN=runThing()', upperAttr2: 'ONCLICK=doThing()', upperAttr3: 'OnMouseEnter=doThing()',
+  ...Object.fromEntries(upperHandlerKeys.map((key, index) => [key, `handler-key-fixture-${index}`])) }
+const upperHandlerExport = encodeShare({ kind: 'workspace', workspace: withSettings(upperHandlerSettings) })
+for (const key of ['upperDiv', 'upperDiv2', 'upperAttr', 'upperAttr2', 'upperAttr3']) check(upperHandlerExport.removed.includes(`workspace.settings.${key}`) && upperHandlerExport.removed.includes(`widgets.container-1.settings.${key}`), `uppercase/initial-uppercase handler attribute ${key} is removed and reported`)
+for (const key of upperHandlerKeys) check(upperHandlerExport.removed.includes(`workspace.settings.${key}`) && upperHandlerExport.removed.includes(`widgets.container-1.settings.${key}`), `lower-prefix mixed-case structured handler key ${key} is removed and reported`)
+check(!upperHandlerExport.code.includes('doThing') && !upperHandlerExport.code.includes('runThing') && !upperHandlerExport.code.includes('ONMOUSEENTER') && !upperHandlerExport.code.includes('OnMouseEnter') && !upperHandlerExport.code.includes('ONKEYDOWN') && !upperHandlerExport.code.includes('ONCLICK') && !upperHandlerExport.code.includes('handler-key-fixture-'), 'uppercase handler attributes and lower-prefix handler keys are omitted from export')
+const safeUpperSettings = { keep: 'safe', oneTime: true, onboardComplete: true, safeUpperProse: 'the oneTime and onboardComplete = true flags at 123.4567 decimals' }
+const upperHandlerDecoded = ok(decodeShare(upperHandlerExport.code))
+sameAs(upperHandlerDecoded.workspace?.settings, safeUpperSettings, 'uppercase handlers and lower-prefix handler keys are removed while explicit safe keys and prose survive')
+sameAs(upperHandlerDecoded.workspace?.screens[0].widgets[0].settings, safeUpperSettings, 'widget-side uppercase handler sanitization matches workspace')
+const injectedUpperSettings: JsonObject = { keep: 'safe', oneTime: true, onboardComplete: true, injectedUpper: '<div OnMouseEnter=doThing()>', ...Object.fromEntries(['onmouseEnter', 'onkeyDown'].map((key) => [key, 'handler-key-fixture'])) }
+const injectedUpperShare = ok(decodeShare(JSON.stringify({ format: SHARE_FORMAT, formatVersion: SHARE_FORMAT_VERSION, kind: 'workspace', payload: { workspace: withSettings(injectedUpperSettings) } })))
+check(injectedUpperShare.removed.includes('workspace.settings.injectedUpper') && !JSON.stringify(injectedUpperShare).includes('doThing') && !JSON.stringify(injectedUpperShare).includes('OnMouseEnter'), 'import rejects injected uppercase handler attribute without leaking it')
+sameAs(injectedUpperShare.workspace?.settings, { keep: 'safe', oneTime: true, onboardComplete: true }, 'import rejects injected onmouseEnter/onkeyDown keys while preserving explicit safe keys')
+const upperHandlerOptIn = encodeShare({ kind: 'workspace', workspace: withSettings(upperHandlerSettings) }, { includeWalletAddresses: true })
+check(!upperHandlerOptIn.code.includes('doThing') && !upperHandlerOptIn.code.includes('runThing') && !upperHandlerOptIn.code.includes('ONMOUSEENTER') && !upperHandlerOptIn.code.includes('OnMouseEnter') && !upperHandlerOptIn.code.includes('ONKEYDOWN') && !upperHandlerOptIn.code.includes('ONCLICK') && !upperHandlerOptIn.code.includes('handler-key-fixture-'), 'wallet opt-in never preserves uppercase handler attributes or lower-prefix handler keys')
+sameAs(ok(decodeShare(upperHandlerOptIn.code, { includeWalletAddresses: true })).workspace?.settings, safeUpperSettings, 'wallet opt-in import never preserves uppercase handlers or lower-prefix handler keys')
 console.log(`PASS: sharing checks (${checks} assertions)`)

@@ -27,7 +27,6 @@ const EXECUTABLE_KEY = /^(?:code|source[-_]?code|program|eval|handler|function|e
 const SCRIPT_KEY = /^scripts?|scripts?$|inline[-_]?scripts?/i
 const HANDLER_KEY = /^on[a-z]+$/i
 const NON_HANDLER_ON = /^(?:only|once|onto|onion|online|onboarding|onboard|onetime)|^one$/i
-const CAMEL_SAFE_ON = /^on[a-z]+[A-Z]/
 const MARKET_KEY = /^(candles?|klines?|trades?|ohlcv|orderbook|quotes?|ticks?|bars?|series|prices?|history|market.*|payload|points|bids|asks)$/i
 const WALLET_KEY = /wallet|address/i
 const SECRET_VALUE = /\b(?:(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}|(?:sk|pk|rk|ghp|gho|ghu|ghs|ghr|glpat|xox[baprs])[-_][A-Za-z0-9_-]{8,}|AKIA[0-9A-Z]{16})\b|-----BEGIN [A-Z ]*PRIVATE KEY-----|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/i
@@ -59,11 +58,11 @@ const WIDGET_KEYS = new Set(['containerId', 'toolId', 'connectorId', 'dataType',
 const MODULE_KEYS = new Set(['id', 'version']), CONTAINER_KEYS = new Set(['id', 'title', 'x', 'y', 'w', 'h'])
 const WORKSPACE_KEYS = new Set(['id', 'name', 'settings', 'screens']), SCREEN_KEYS = new Set(['id', 'layout', 'widgets'])
 const LAYOUT_KEYS = new Set(['containers', 'stackOrder'])
-const isEventHandlerKey = (key: string): boolean => HANDLER_KEY.test(key) && !NON_HANDLER_ON.test(key) && !CAMEL_SAFE_ON.test(key)
-// Raw HTML attribute names are ASCII case-insensitive, so mixed-case handlers (onmouseEnter=) must not use the camel safe-key exemption.
+const isEventHandlerKey = (key: string): boolean => HANDLER_KEY.test(key) && !NON_HANDLER_ON.test(key)
+// Raw HTML attribute names are ASCII case-insensitive; only explicit NON_HANDLER_ON safe words are exempt.
 const isEventAttributeName = (name: string): boolean => HANDLER_KEY.test(name) && !NON_HANDLER_ON.test(name)
 const hasEventAttribute = (value: string): boolean => {
-  for (const match of value.matchAll(/\bon[A-Za-z]+\s*=/g)) {
+  for (const match of value.matchAll(/\bon[A-Za-z]+\s*=/gi)) {
     if (isEventAttributeName(match[0].replace(/\s*=$/, ''))) return true
   }
   return false
