@@ -1,0 +1,512 @@
+name: PR preview publish
+
+on:
+  workflow_run:
+    workflows: ["PR preview build"]
+    types: [completed]
+  pull_request_target:
+    types: [closed]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Merged pull request number whose preview should be retired
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  PREVIEW_REPO_NAME: 0xviz-previews
+  PREVIEW_URL_BASE: https://0xanre.github.io/0xviz-previews
+
+jobs:
+  publish:
+    name: Publish preview
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    outputs:
+      pr_number: ${{ steps.resolve.outputs.pr_number }}
+      head_sha: ${{ steps.resolve.outputs.head_sha }}
+      changed: ${{ steps.update.outputs.published }}
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Resolve preview artifact and validate live pull request
+        id: resolve
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_EVENT: ${{ github.event.workflow_run.event }}
+          RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          RUN_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          EVENT_PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+        run: |
+          set -euo pipefail
+          ARTIFACTS=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/artifacts?per_page=100")
+          NAMES=$(printf '%s' "$ARTIFACTS" | jq -r '.artifacts[]? | select(.expired == false) | .name | select(test("^preview-dist-[1-9][0-9]*-[0-9a-f]{40}$"))')
+          COUNT=$(printf '%s\n' "$NAMES" | grep -c . || true)
+          if [ "$COUNT" -eq 0 ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::No unexpired preview artifact found in run ${RUN_ID}; skipping"
+            exit 0
+          fi
+          if [ "$COUNT" -ne 1 ]; then
+            echo "::error::Expected exactly one preview artifact in run ${RUN_ID}, found ${COUNT}"
+            exit 1
+          fi
+          ARTIFACT_NAME="$NAMES"
+          if [[ "$ARTIFACT_NAME" =~ ^preview-dist-([1-9][0-9]*)-([0-9a-f]{40})$ ]]; then
+            PR_NUMBER="${BASH_REMATCH[1]}"
+            HEAD_SHA="${BASH_REMATCH[2]}"
+          else
+            echo "::error::Invalid preview artifact name: ${ARTIFACT_NAME}"
+            exit 1
+          fi
+          case "$RUN_EVENT" in
+            pull_request)
+              if [ "$RUN_HEAD_SHA" != "$HEAD_SHA" ]; then
+                echo "::error::Preview artifact head ${HEAD_SHA} does not match workflow_run head ${RUN_HEAD_SHA}"
+                exit 1
+              fi
+              if [ -z "${RUN_HEAD_REPO:-}" ] || [ -z "${RUN_HEAD_BRANCH:-}" ]; then
+                echo "::error::workflow_run is missing head repository or branch metadata"
+                exit 1
+              fi
+              HEAD_OWNER="${RUN_HEAD_REPO%%/*}"
+              PR_LIST=$(gh api -X GET "repos/${GITHUB_REPOSITORY}/pulls" -f state=open -f "head=${HEAD_OWNER}:${RUN_HEAD_BRANCH}" -f per_page=100)
+              RESOLVED=$(printf '%s' "$PR_LIST" | jq -r --arg repo "$RUN_HEAD_REPO" --arg branch "$RUN_HEAD_BRANCH" --arg sha "$RUN_HEAD_SHA" --arg base "$GITHUB_REPOSITORY" '.[] | select(.head.repo.full_name == $repo and .head.ref == $branch and .head.sha == $sha and .base.repo.full_name == $base) | .number')
+              RESOLVED_COUNT=$(printf '%s\n' "$RESOLVED" | grep -c . || true)
+              if [ "$RESOLVED_COUNT" -eq 0 ]; then
+                echo "skip=true" >> "$GITHUB_OUTPUT"
+                echo "::notice::No open pull request matches workflow_run head ${RUN_HEAD_SHA}; skipping stale run"
+                exit 0
+              fi
+              if [ "$RESOLVED_COUNT" -ne 1 ]; then
+                echo "::error::Could not resolve a unique open pull request for workflow_run head ${RUN_HEAD_SHA} (${RUN_HEAD_REPO}:${RUN_HEAD_BRANCH})"
+                exit 1
+              fi
+              if [ "$RESOLVED" != "$PR_NUMBER" ]; then
+                echo "::error::Preview artifact PR #${PR_NUMBER} does not match resolved pull request #${RESOLVED}"
+                exit 1
+              fi
+              if [ -n "${EVENT_PR_NUMBER:-}" ] && [ "$EVENT_PR_NUMBER" != "$PR_NUMBER" ]; then
+                echo "::error::Preview artifact PR #${PR_NUMBER} does not match workflow_run PR #${EVENT_PR_NUMBER}"
+                exit 1
+              fi
+              ;;
+            *)
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              echo "::notice::Unsupported build workflow event ${RUN_EVENT}; skipping"
+              exit 0
+              ;;
+          esac
+          PR_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}")
+          STATE=$(printf '%s' "$PR_JSON" | jq -r '.state')
+          LIVE_SHA=$(printf '%s' "$PR_JSON" | jq -r '.head.sha')
+          if [ "$STATE" != "open" ] || [ "$LIVE_SHA" != "$HEAD_SHA" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping stale preview publication for PR #${PR_NUMBER}: live state=${STATE}, live head=${LIVE_SHA}, artifact head=${HEAD_SHA}"
+            exit 0
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "pr_number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "head_sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Require preview repository token
+        if: steps.resolve.outputs.skip != 'true'
+        env:
+          PREVIEW_REPO_TOKEN: ${{ secrets.PREVIEW_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$PREVIEW_REPO_TOKEN" ]; then
+            echo "::error::PREVIEW_REPO_TOKEN is not configured. Add a fine-grained token with Contents read/write for 0xAnre/0xviz-previews as an Actions secret in 0xViz/0xviz.github.io."
+            exit 1
+          fi
+
+      - name: Download preview artifact
+        if: steps.resolve.outputs.skip != 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ steps.resolve.outputs.artifact_name }}
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: dist
+
+      - name: Validate preview artifact
+        if: steps.resolve.outputs.skip != 'true'
+        env:
+          PR_NUMBER: ${{ steps.resolve.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.resolve.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          test -f dist/index.html
+          if [ -n "$(find dist -type l -print -quit)" ]; then
+            echo "::error::Preview artifact contains symlinks"
+            exit 1
+          fi
+          if [ -n "$(find dist -name .git -print -quit)" ]; then
+            echo "::error::Preview artifact contains .git metadata"
+            exit 1
+          fi
+          if [ -n "$(find dist ! -type f ! -type d -print -quit)" ]; then
+            echo "::error::Preview artifact contains non-file entries"
+            exit 1
+          fi
+          grep -Fq "/${PREVIEW_REPO_NAME}/pr-${PR_NUMBER}/${HEAD_SHA}/" dist/index.html
+
+      - name: Checkout preview repository
+        if: steps.resolve.outputs.skip != 'true'
+        uses: actions/checkout@v7
+        with:
+          repository: 0xAnre/0xviz-previews
+          ref: main
+          token: ${{ secrets.PREVIEW_REPO_TOKEN }}
+          path: preview-site
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Update preview site
+        id: update
+        if: steps.resolve.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.resolve.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.resolve.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          git -C "${GITHUB_WORKSPACE}/preview-site" config user.name "0xviz-preview-bot"
+          git -C "${GITHUB_WORKSPACE}/preview-site" config user.email "0xviz-preview-bot@users.noreply.github.com"
+          for attempt in 1 2 3 4 5; do
+            cd "${GITHUB_WORKSPACE}/preview-site"
+            git fetch origin main
+            git checkout -B main origin/main
+            PR_DIR="pr-${PR_NUMBER}"
+            rm -rf "$PR_DIR"
+            mkdir -p "$PR_DIR/${HEAD_SHA}"
+            cp -R "${GITHUB_WORKSPACE}/dist/." "$PR_DIR/${HEAD_SHA}/"
+            {
+              printf '{\n'
+              printf '  "pr": %s,\n' "$PR_NUMBER"
+              printf '  "head_sha": "%s",\n' "$HEAD_SHA"
+              printf '  "stable_url": "%s/pr-%s/",\n' "$PREVIEW_URL_BASE" "$PR_NUMBER"
+              printf '  "artifact_path": "pr-%s/%s/",\n' "$PR_NUMBER" "$HEAD_SHA"
+              printf '  "run_url": "%s/%s/actions/runs/%s"\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+              printf '}\n'
+            } > "$PR_DIR/${HEAD_SHA}/preview-meta.json"
+            REDIRECT_URL="./${HEAD_SHA}/"
+            {
+              printf '<!doctype html>\n'
+              printf '<html lang="en">\n'
+              printf '<head>\n'
+              printf '  <meta charset="utf-8">\n'
+              printf '  <meta http-equiv="refresh" content="0; url=%s">\n' "$REDIRECT_URL"
+              printf '  <title>0xViz PR #%s preview</title>\n' "$PR_NUMBER"
+              printf '</head>\n'
+              printf '<body>\n'
+              printf '  <p><a href="%s">Open 0xViz preview for commit %s</a></p>\n' "$REDIRECT_URL" "${HEAD_SHA:0:7}"
+              printf '</body>\n'
+              printf '</html>\n'
+            } > "$PR_DIR/index.html"
+            PR_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}")
+            STATE=$(printf '%s' "$PR_JSON" | jq -r '.state')
+            LIVE_SHA=$(printf '%s' "$PR_JSON" | jq -r '.head.sha')
+            if [ "$STATE" != "open" ] || [ "$LIVE_SHA" != "$HEAD_SHA" ]; then
+              echo "published=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::Skipping stale preview publication for PR #${PR_NUMBER} before push: live state=${STATE}, live head=${LIVE_SHA}, artifact head=${HEAD_SHA}"
+              exit 0
+            fi
+            git add -A
+            if git diff --cached --quiet; then
+              echo "published=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            git commit -m "Preview PR #${PR_NUMBER}: publish ${HEAD_SHA:0:7}"
+            if git push origin HEAD:main; then
+              PR_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}")
+              STATE=$(printf '%s' "$PR_JSON" | jq -r '.state')
+              MERGED_AT=$(printf '%s' "$PR_JSON" | jq -r '.merged_at')
+              LIVE_SHA=$(printf '%s' "$PR_JSON" | jq -r '.head.sha')
+              if [ "$STATE" = "open" ] && [ "$LIVE_SHA" = "$HEAD_SHA" ]; then
+                echo "published=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              reconcile=false
+              if [ "$STATE" = "open" ] && [ "$LIVE_SHA" != "$HEAD_SHA" ]; then
+                reconcile=true
+              elif [ "$STATE" = "closed" ] && [ "$MERGED_AT" != "null" ] && [ -n "$MERGED_AT" ]; then
+                reconcile=true
+              fi
+              if [ "$reconcile" = "true" ]; then
+                echo "::notice::PR #${PR_NUMBER} changed after preview push; reconciling stale preview artifact"
+                reconciled=0
+                for reconcile_attempt in 1 2 3 4 5; do
+                  git fetch origin main
+                  git checkout -B main origin/main
+                  if [ ! -d "pr-${PR_NUMBER}/${HEAD_SHA}" ]; then
+                    reconciled=1
+                    break
+                  fi
+                  rm -rf "pr-${PR_NUMBER}"
+                  git add -A
+                  if git diff --cached --quiet; then
+                    reconciled=1
+                    break
+                  fi
+                  git commit -m "Preview PR #${PR_NUMBER}: reconcile stale publication ${HEAD_SHA:0:7}"
+                  if git push origin HEAD:main; then
+                    reconciled=1
+                    break
+                  fi
+                  echo "Reconciliation push rejected; retrying from latest origin/main (attempt ${reconcile_attempt})"
+                done
+                if [ "$reconciled" -ne 1 ]; then
+                  echo "::error::Could not reconcile stale preview publication for PR #${PR_NUMBER}"
+                  exit 1
+                fi
+              fi
+              echo "published=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "Preview push rejected; retrying from latest origin/main (attempt ${attempt})"
+          done
+          echo "::error::Could not update the preview repository after retries"
+          exit 1
+
+  cleanup:
+    name: Retire merged preview
+    if: (github.event_name == 'pull_request_target' && github.event.pull_request.merged == true) || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    outputs:
+      pr_number: ${{ steps.resolve.outputs.pr_number }}
+      head_sha: ${{ steps.resolve.outputs.head_sha }}
+      changed: ${{ steps.update.outputs.retired }}
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Resolve cleanup target
+        id: resolve
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_PR_NUMBER: ${{ github.event.pull_request.number }}
+          INPUT_PR_NUMBER: ${{ inputs.pr_number }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            PR_NUMBER="$INPUT_PR_NUMBER"
+            if ! printf '%s' "$PR_NUMBER" | grep -Eq '^[1-9][0-9]*$'; then
+              echo "::error::pr_number must be a positive canonical integer"
+              exit 1
+            fi
+          else
+            PR_NUMBER="$EVENT_PR_NUMBER"
+          fi
+          if ! printf '%s' "$PR_NUMBER" | grep -Eq '^[1-9][0-9]*$'; then
+            echo "::error::Invalid pull request number"
+            exit 1
+          fi
+          PR_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}")
+          STATE=$(printf '%s' "$PR_JSON" | jq -r '.state')
+          MERGED_AT=$(printf '%s' "$PR_JSON" | jq -r '.merged_at')
+          HEAD_SHA=$(printf '%s' "$PR_JSON" | jq -r '.head.sha')
+          if [ "$STATE" != "closed" ] || [ "$MERGED_AT" = "null" ] || [ -z "$MERGED_AT" ]; then
+            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              echo "::error::PR #${PR_NUMBER} is not a merged pull request"
+              exit 1
+            fi
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping preview cleanup because PR #${PR_NUMBER} is not merged (state=${STATE})"
+            exit 0
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "pr_number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "head_sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Require preview repository token
+        if: steps.resolve.outputs.skip != 'true'
+        env:
+          PREVIEW_REPO_TOKEN: ${{ secrets.PREVIEW_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$PREVIEW_REPO_TOKEN" ]; then
+            echo "::error::PREVIEW_REPO_TOKEN is not configured. Add a fine-grained token with Contents read/write for 0xAnre/0xviz-previews as an Actions secret in 0xViz/0xviz.github.io."
+            exit 1
+          fi
+
+      - name: Checkout preview repository
+        if: steps.resolve.outputs.skip != 'true'
+        uses: actions/checkout@v7
+        with:
+          repository: 0xAnre/0xviz-previews
+          ref: main
+          token: ${{ secrets.PREVIEW_REPO_TOKEN }}
+          path: preview-site
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Update preview site
+        id: update
+        if: steps.resolve.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.resolve.outputs.pr_number }}
+        run: |
+          set -euo pipefail
+          git -C "${GITHUB_WORKSPACE}/preview-site" config user.name "0xviz-preview-bot"
+          git -C "${GITHUB_WORKSPACE}/preview-site" config user.email "0xviz-preview-bot@users.noreply.github.com"
+          for attempt in 1 2 3 4 5; do
+            cd "${GITHUB_WORKSPACE}/preview-site"
+            git fetch origin main
+            git checkout -B main origin/main
+            rm -rf "pr-${PR_NUMBER}"
+            PR_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}")
+            STATE=$(printf '%s' "$PR_JSON" | jq -r '.state')
+            MERGED_AT=$(printf '%s' "$PR_JSON" | jq -r '.merged_at')
+            if [ "$STATE" != "closed" ] || [ "$MERGED_AT" = "null" ] || [ -z "$MERGED_AT" ]; then
+              echo "retired=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::Skipping preview cleanup because PR #${PR_NUMBER} is not merged before push (state=${STATE})"
+              exit 0
+            fi
+            git add -A
+            if git diff --cached --quiet; then
+              echo "retired=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            git commit -m "Preview PR #${PR_NUMBER}: cleanup"
+            if git push origin HEAD:main; then
+              echo "retired=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "Preview push rejected; retrying from latest origin/main (attempt ${attempt})"
+          done
+          echo "::error::Could not update the preview repository after retries"
+          exit 1
+
+  record:
+    name: Record reconciled preview status
+    needs: [publish, cleanup]
+    if: always() && (needs.publish.outputs.changed == 'true' || needs.cleanup.outputs.changed == 'true')
+    runs-on: ubuntu-latest
+    concurrency:
+      group: 0xviz-pr-preview-status-${{ needs.publish.outputs.pr_number || needs.cleanup.outputs.pr_number || github.run_id }}
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Write reconciled preview status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISHED: ${{ needs.publish.outputs.changed }}
+          PUB_PR: ${{ needs.publish.outputs.pr_number }}
+          PUB_SHA: ${{ needs.publish.outputs.head_sha }}
+          CLN_PR: ${{ needs.cleanup.outputs.pr_number }}
+          CLN_SHA: ${{ needs.cleanup.outputs.head_sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ "$PUBLISHED" = "true" ]; then
+            ACTION=publish
+            PR_NUMBER="$PUB_PR"
+            HEAD_SHA="$PUB_SHA"
+          else
+            ACTION=cleanup
+            PR_NUMBER="$CLN_PR"
+            HEAD_SHA="$CLN_SHA"
+          fi
+          if ! printf '%s' "$PR_NUMBER" | grep -Eq '^[1-9][0-9]*$'; then
+            echo "::error::Invalid pull request number for status record"
+            exit 1
+          fi
+          PR_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}")
+          STATE=$(printf '%s' "$PR_JSON" | jq -r '.state')
+          MERGED_AT=$(printf '%s' "$PR_JSON" | jq -r '.merged_at')
+          LIVE_SHA=$(printf '%s' "$PR_JSON" | jq -r '.head.sha')
+          STATUS=""
+          if [ "$ACTION" = "publish" ]; then
+            if [ "$STATE" = "open" ] && [ "$LIVE_SHA" = "$HEAD_SHA" ]; then
+              STATUS=active
+            else
+              echo "::notice::Skipping publication status for PR #${PR_NUMBER}; cleanup job owns retirement status"
+              exit 0
+            fi
+          else
+            if [ "$STATE" != "closed" ] || [ "$MERGED_AT" = "null" ] || [ -z "$MERGED_AT" ]; then
+              echo "::notice::Skipping retirement status for non-merged PR #${PR_NUMBER}"
+              exit 0
+            fi
+            STATUS=retired
+          fi
+          if [ "$STATUS" = "active" ]; then
+            PREVIEW_URL="${PREVIEW_URL_BASE}/pr-${PR_NUMBER}/"
+            PREVIEW_LINE="Preview: ${PREVIEW_URL}"
+          else
+            PREVIEW_URL=""
+            PREVIEW_LINE="Preview: N/A — preview retired after merge"
+          fi
+          BODY_FILE="${RUNNER_TEMP}/pr-body-${PR_NUMBER}.md"
+          gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json body --jq '.body // ""' > "$BODY_FILE"
+          python3 - "$BODY_FILE" "$PREVIEW_LINE" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1])
+          replacement = sys.argv[2]
+          text = path.read_text()
+          pattern = re.compile(r'^Preview:.*$', re.MULTILINE)
+          if pattern.search(text):
+              text = pattern.sub(lambda _match: replacement, text, count=1)
+          else:
+              text = text.rstrip() + '\n\n' + replacement + '\n'
+          path.write_text(text)
+          PY
+          jq -n --rawfile body "$BODY_FILE" '{body:$body}' | \
+            gh api --method PATCH "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --input - >/dev/null
+          COMMENT_FILE="${RUNNER_TEMP}/preview-comment-${PR_NUMBER}.md"
+          if [ "$STATUS" = "active" ]; then
+            {
+              printf '%s\n' '<!-- 0xviz-preview -->'
+              printf '### 0xViz PR preview\n\n'
+              printf 'Preview: %s\n\n' "$PREVIEW_URL"
+              printf -- '- **Head:** `%s`\n' "$HEAD_SHA"
+              printf -- '- **Artifact:** %s%s/\n' "$PREVIEW_URL" "$HEAD_SHA"
+              printf -- '- **Workflow run:** %s\n' "$RUN_URL"
+              printf -- '- **Isolation:** separate public preview site; production is untouched.\n'
+              printf -- '- **Retention/cleanup:** retained until this PR is merged; confirmed merge removes only `pr-%s/`.\n' "$PR_NUMBER"
+            } > "$COMMENT_FILE"
+          else
+            {
+              printf '%s\n' '<!-- 0xviz-preview -->'
+              printf '### 0xViz PR preview — retired\n\n'
+              printf 'Preview for PR #%s at head `%s` was retired after confirmed merge. Only `pr-%s/` was removed; production was not touched.\n\n' "$PR_NUMBER" "$HEAD_SHA" "$PR_NUMBER"
+              printf -- '- **Cleanup run:** %s\n' "$RUN_URL"
+            } > "$COMMENT_FILE"
+          fi
+          IDS=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- 0xviz-preview -->"))) | .id')
+          if [ -n "$IDS" ]; then
+            FIRST_ID=$(printf '%s\n' "$IDS" | head -n 1)
+            jq -n --rawfile body "$COMMENT_FILE" '{body:$body}' | \
+              gh api --method PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${FIRST_ID}" --input - >/dev/null
+            printf '%s\n' "$IDS" | tail -n +2 | while read -r EXTRA_ID; do
+              if [ -n "$EXTRA_ID" ]; then
+                gh api --method DELETE "repos/${GITHUB_REPOSITORY}/issues/comments/${EXTRA_ID}" >/dev/null
+              fi
+            done
+          else
+            jq -n --rawfile body "$COMMENT_FILE" '{body:$body}' | \
+              gh api --method POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" --input - >/dev/null
+          fi
