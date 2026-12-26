@@ -129,6 +129,14 @@ check(!/new WebSocket|EventSource|fetch\(/.test(toolSource), 'KPI Card Tool open
 check(!/\b(?:setInterval|setTimeout|requestAnimationFrame|ResizeObserver|MutationObserver|IntersectionObserver)\b/.test(toolSource), 'KPI Card Tool adds no per-widget timers or observers')
 check(toolSource.includes('connectorEngines.trades') && !toolSource.includes('createTradesEngine(') && toolSource.includes('subscribeTrades') && toolSource.includes('getTradesSeries'), 'KPI Card Tool consumes the shared multi-connector bounded Trades series without creating an engine')
 check(toolSource.includes("from '../../ui/visualizations/KpiCard.tsx'") && toolSource.includes('sparklineVariant'), 'KPI Card Tool renders the pure KpiCard Sparkline variants')
+check(toolSource.includes("from '@/ui/primitives/select'") && toolSource.includes('<SelectTrigger') && toolSource.includes('size="sm"') && !/<select\b/.test(toolSource), 'KPI Card Header uses the F0 Select trigger instead of native selects')
+check(toolSource.includes('<Select value={value}') && !toolSource.includes('value || undefined'), 'KPI Card Select stays controlled with value={value} so empty and rehydrated-empty selections never go stale')
+check(toolSource.includes('KPI_CLEAR_VALUE') && toolSource.includes('parseKpiSelectValue(next)') && toolSource.includes('Clear {label}') && (toolSource.match(/clearable \/>/g) ?? []).length === 4, 'KPI Card selection menus expose a reset entry backed by a non-empty sentinel mapped to the cleared empty selection')
+check(toolSource.includes('position="popper"') && toolSource.includes('[&>[data-position=popper]]:h-auto!') && toolSource.includes('max-h-[min(14rem,var(--radix-select-content-available-height))]'), 'KPI Card popover viewport is not pinned to the 24px trigger height so options and disabled reasons stay visible and scrollable')
+check(toolSource.includes('<KpiCard variant="plain"') && !toolSource.includes('text-[0.6rem]'), 'KPI Card renders a flat plain body and readable 12px status footer inside Container')
+const controlsRow = toolSource.match(/data-kpi-card-controls=""[^>]*className="([^"]*)"/)?.[1] ?? ''
+const triggerWidths = [...toolSource.matchAll(/className="w-\[([0-9.]+)rem\]"/g)].map((match) => Number(match[1]))
+check(controlsRow.includes('flex-wrap') && !controlsRow.includes('overflow-x-auto') && !toolSource.includes('scrollbar-width:none') && triggerWidths.length === 5 && triggerWidths.every((width) => width > 0 && width <= 6.5), 'KPI Card header control row wraps instead of clipping its five controls in a hidden-scrollbar overflow row')
 check(!toolSource.includes('Math.random') && !toolSource.includes('demo'), 'KPI Card Tool ships no synthetic product data')
 const modelSource = readFileSync(new URL('./kpiCardModel.ts', import.meta.url), 'utf8')
 check(!/\b(?:connectors|engine)\//.test(modelSource) && !toolSource.includes("from 'ccxt"), 'KPI Card model stays pure and free of CCXT')
@@ -141,7 +149,10 @@ check(modulesSource.includes("id: 'kpi-card'") && !modulesSource.includes('KpiCa
 
 const server = await createServer({ server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom', logLevel: 'error' })
 try {
-  const { hydrateKpiWidgetState, kpiWidgetRuntimePatch, ensureKpiWidgetState, retainKpiWidgetInstance, releaseKpiWidgetInstance, updateKpiWidgetState } = await server.ssrLoadModule('/tools/kpi-card/KpiCardTool.tsx')
+  const { hydrateKpiWidgetState, kpiWidgetRuntimePatch, ensureKpiWidgetState, retainKpiWidgetInstance, releaseKpiWidgetInstance, updateKpiWidgetState, KPI_CLEAR_VALUE, parseKpiSelectValue } = await server.ssrLoadModule('/tools/kpi-card/KpiCardTool.tsx')
+  eq(parseKpiSelectValue(KPI_CLEAR_VALUE), '', 'reset entry sentinel maps to the cleared empty selection')
+  check(KPI_CLEAR_VALUE !== '' && parseKpiSelectValue(LAST_PRICE_VALUE) === LAST_PRICE_VALUE, 'reset entry sentinel is non-empty and real option values pass through unchanged')
+  check([...kpiConnectorOptions(moduleRegistry), ...kpiInstrumentOptions(moduleRegistry, 'binance-usdm'), ...kpiDataTypeOptions(moduleRegistry, 'binance-usdm', 'BTCUSDT'), ...kpiValueOptions(kpiMenuAvailability(typed)), ...SPARKLINE_VARIANT_OPTIONS].every((option) => option.value !== KPI_CLEAR_VALUE), 'reset entry sentinel never collides with a real option value')
   const { applyWidgetRuntimePatch } = await server.ssrLoadModule('/container/widgetRuntime.ts')
   const { Container } = await server.ssrLoadModule('/container/Container.tsx')
   const { BTC_PRICE_CARD_PRESET } = await server.ssrLoadModule('/workspace/presets/model.ts')
@@ -192,13 +203,25 @@ try {
   const clearDataTypeWidget = applyWidgetRuntimePatch(seeded, kpiWidgetRuntimePatch(clearDataType))
   check(clearDataTypeWidget && clearDataTypeWidget.connectorId === 'binance-usdm' && clearDataTypeWidget.instrument === 'BTCUSDT' && !('dataType' in clearDataTypeWidget) && clearDataTypeWidget.settings.value === '', 'clearing KPI Data type deletes stale dependents while keeping parent selections')
   same(hydrateKpiWidgetState(clearDataTypeWidget), clearDataType, 'cleared KPI Data type reloads exactly')
+  same(applyKpiSelection(presetState.selection, 'connectorId', parseKpiSelectValue(KPI_CLEAR_VALUE)), { connectorId: '', instrument: '', dataType: '', value: '' }, 'clearing Connector through the reset entry empties Connector and its dependents')
+  same(applyKpiSelection(presetState.selection, 'instrument', parseKpiSelectValue(KPI_CLEAR_VALUE)), { connectorId: 'binance-usdm', instrument: '', dataType: '', value: '' }, 'clearing Instrument through the reset entry keeps Connector and empties dependents')
+  same(applyKpiSelection(presetState.selection, 'dataType', parseKpiSelectValue(KPI_CLEAR_VALUE)), { connectorId: 'binance-usdm', instrument: 'BTCUSDT', dataType: '', value: '' }, 'clearing Data type through the reset entry keeps parent selections and empties Value')
+  const clearValue = { selection: applyKpiSelection(presetState.selection, 'value', parseKpiSelectValue(KPI_CLEAR_VALUE)), variant: 'line' }
+  check(kpiSelectionRequest(clearValue.selection) === undefined, 'clearing Value through the reset entry stops the shared Trades request')
+  const clearValueWidget = applyWidgetRuntimePatch(seeded, kpiWidgetRuntimePatch(clearValue))
+  check(clearValueWidget && clearValueWidget.connectorId === 'binance-usdm' && clearValueWidget.instrument === 'BTCUSDT' && clearValueWidget.dataType === 'trades' && clearValueWidget.settings.value === '' && clearValueWidget.settings.keep === true, 'clearing KPI Value persists an empty value and keeps parent selections and unrelated settings')
+  same(hydrateKpiWidgetState(clearValueWidget), clearValue, 'cleared KPI Value reloads exactly')
+  check(kpiWidgetRuntimePatch({ selection: applyKpiSelection(presetState.selection, 'connectorId', parseKpiSelectValue(KPI_CLEAR_VALUE)), variant: 'line' }).connectorId === null && kpiWidgetRuntimePatch({ selection: applyKpiSelection(presetState.selection, 'instrument', parseKpiSelectValue(KPI_CLEAR_VALUE)), variant: 'line' }).instrument === null && kpiWidgetRuntimePatch({ selection: applyKpiSelection(presetState.selection, 'dataType', parseKpiSelectValue(KPI_CLEAR_VALUE)), variant: 'line' }).dataType === null, 'reset entry clearing keeps the #149 explicit null deletion patch semantics')
   ensureKpiWidgetState(remountId, clearConnectorWidget); releaseKpiWidgetInstance(remountId); ensureKpiWidgetState(remountId, clearConnectorWidget)
   same(currentRemount(), clearConnector, 'cleared KPI state stays cleared after same-ID reload remount')
   const html = renderToStaticMarkup(createElement(Container, { id: 'ds3-kpi-preset', title: BTC_PRICE_CARD_PRESET.container.title, widget: { ...presetWidget, containerId: 'ds3-kpi-preset' }, onClose: () => {} }))
-  const selectedOption = (value: string, label: string): string => `<option value="${value}" selected="">${label}</option>`
-  check(html.includes('data-kpi-instrument="BTCUSDT"') && html.includes('data-kpi-variant="line"') && [selectedOption('binance-usdm', 'Binance USD-M'), selectedOption('BTCUSDT', 'BTCUSDT USD-M perpetual'), selectedOption('trades', 'Trades'), selectedOption(LAST_PRICE_VALUE, LAST_PRICE_LABEL), selectedOption('line', 'Line')].every((marker) => html.includes(marker)), 'hosted KPI Header controls and Body restore the BTC Price Card preset selections')
+  const selectedLabel = (markup: string, menu: string): string | undefined => markup.match(new RegExp(`data-kpi-menu="${menu}"[^>]*><span[^>]*>([^<]*)</span>`))?.[1]
+  const expectedLabels: readonly [string, string][] = [['connector', 'Binance USD-M'], ['instrument', 'BTCUSDT USD-M perpetual'], ['data-type', 'Trades'], ['value', LAST_PRICE_LABEL], ['variant', 'Line']]
+  check(html.includes('data-kpi-instrument="BTCUSDT"') && html.includes('data-kpi-variant="line"') && expectedLabels.every(([menu, label]) => selectedLabel(html, menu) === label), 'hosted KPI Header F0 Select controls and Body restore the BTC Price Card preset selections')
   const blankHtml = renderToStaticMarkup(createElement(Container, { id: 'ds3-kpi-blank', title: 'KPI Card', onClose: () => {} }))
-  check(blankHtml.includes('data-kpi-instrument=""') && blankHtml.includes('data-kpi-variant="line"') && !blankHtml.includes('value="BTCUSDT" selected=""'), 'manual KPI Card Container stays empty without a WidgetConfig')
+  check(blankHtml.includes('data-kpi-instrument=""') && blankHtml.includes('data-kpi-variant="line"') && selectedLabel(blankHtml, 'connector') === 'Connector' && selectedLabel(blankHtml, 'instrument') === 'Instrument' && !blankHtml.includes('BTCUSDT'), 'manual KPI Card Container stays empty without a WidgetConfig')
+  const clearedHtml = renderToStaticMarkup(createElement(Container, { id: 'ds3-kpi-cleared', title: BTC_PRICE_CARD_PRESET.container.title, widget: { ...clearConnectorWidget, containerId: 'ds3-kpi-cleared' }, onClose: () => {} }))
+  check(clearedHtml.includes('data-kpi-instrument=""') && selectedLabel(clearedHtml, 'connector') === 'Connector' && selectedLabel(clearedHtml, 'instrument') === 'Instrument' && selectedLabel(clearedHtml, 'data-type') === 'Data type' && selectedLabel(clearedHtml, 'value') === 'Value' && selectedLabel(clearedHtml, 'variant') === 'Area' && !clearedHtml.includes('BTCUSDT'), 'cleared KPI selection renders empty placeholders instead of a stale selected item')
   check(toolSource.includes('useWidgetRuntime') && toolSource.includes('instanceSeeds.get(instanceId)') && toolSource.includes('ensureKpiWidgetState(instanceId, widget)') && toolSource.includes('retainKpiWidgetInstance(instanceId)') && toolSource.includes('releaseKpiWidgetInstance(instanceId)') && toolSource.includes('persistWidget(kpiWidgetRuntimePatch(updateKpiWidgetState(instanceId, change)))'), 'KPI Card keys hydration to logical instance lifetime and persists user updates without hydration loops')
 } finally {
   await server.close()

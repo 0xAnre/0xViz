@@ -92,6 +92,9 @@ try {
   check(flatCard.includes('text-muted-foreground') && flatCard.includes('0.0%') && flatCard.includes('1.5K') && !flatCard.includes('<svg'), 'zero change is neutral and omits Sparkline without values')
   const bareCard = render(KpiCard, { label: 'Bare', value: 10 })
   check(!bareCard.includes('data-kpi-change') && !bareCard.includes('<svg'), 'KPI omits absent change and Sparkline')
+  const plainCard = render(KpiCard, { label: 'Price', value: 61000, change: 2.4, values: [1, 2, 3], variant: 'plain' })
+  check(plainCard.includes('data-kpi-frame="plain"') && !plainCard.includes('bg-card') && !plainCard.includes('ring-foreground/10') && !plainCard.includes('p-3'), 'plain KPI variant drops the nested card frame for a single Container panel body')
+  check(plainCard.includes('text-2xl font-semibold') && plainCard.includes('tracking-tight') && plainCard.includes('tabular-nums') && plainCard.includes('text-xs text-muted-foreground'), 'KPI keeps 0xDeck 2xl value and xs muted caption tokens')
 
   const css = String((await server.ssrLoadModule('/app/app.css?raw')).default)
   for (const theme of ['neutral', 'stone', 'mauve', 'taupe', 'olive', 'black', 'cream']) {
