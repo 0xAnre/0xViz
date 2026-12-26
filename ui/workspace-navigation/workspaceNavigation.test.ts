@@ -1,4 +1,7 @@
 /** Deterministic Workspace/Screen navigation checks: `node ui/workspace-navigation/workspaceNavigation.test.ts`. */
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { createServer } from 'vite'
 import { createDefaultWorkspaceConfig, SCREEN_COUNT, type WorkspaceConfig } from '../../workspace/core/index.ts'
 import type { StoredLayout } from '../../workspace/layoutStorage.ts'
 import {
@@ -67,4 +70,33 @@ eq(sequence.handleKeyDown(key('m', { metaKey: true })), null, 'modified m is ign
 sequence.handleKeyDown(key('m')); eq(sequence.handleKeyDown(key('2', { target: { tagName: 'INPUT' } as unknown as EventTarget })), null, 'editable target is ignored and clears the sequence'); eq(sequence.handleKeyDown(key('3')), null, 'cleared sequence ignores the next digit')
 eq(isEditableKeyboardTarget({ tagName: 'TEXTAREA' } as unknown as EventTarget), true, 'textarea target is editable'); eq(isEditableKeyboardTarget({ isContentEditable: true } as unknown as EventTarget), true, 'contenteditable target is editable'); eq(isEditableKeyboardTarget(null), false, 'null target is not editable')
 sequence.dispose(); eq(fake.pending(), 0, 'dispose clears the pending timer')
+
+// Header navigation markup and manual Tool Container sizing through the shared Canvas helper.
+const server = await createServer({ server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom', logLevel: 'error' })
+try {
+  const { WorkspaceNavigationShell, WorkspaceHeaderControls, ScreenNavigation } = await server.ssrLoadModule('/ui/workspace-navigation/WorkspaceNavigation.tsx')
+  const { TooltipProvider } = await server.ssrLoadModule('/ui/primitives/tooltip.tsx')
+  const { appendToolContainer } = await server.ssrLoadModule('/canvas/Canvas.tsx')
+  const { HOSTED_TOOLS } = await server.ssrLoadModule('/container/Container.tsx')
+  const workspace = resolveActiveWorkspace(defaults), render = (component: unknown, props: unknown): string => renderToStaticMarkup(createElement(component as never, props as never))
+  const nav = {
+    config: defaults, activeWorkspaceId: defaults.activeWorkspaceId, activeWorkspace: workspace, activeScreenIndex: 0, screenLocked: false,
+    selectWorkspace() {}, createEmptyWorkspace() {}, renameWorkspace() {}, duplicateWorkspace() {}, deleteWorkspace() {}, updateScreenLayout() {},
+    setActiveScreen() { return true }, navigateToScreen() { return true }, setScreenLock() {}, toggleScreenLock() {}, flush() {},
+  }
+  const shellHtml = render(WorkspaceNavigationShell, { controller: nav, renderScreen: () => createElement('div') })
+  check(shellHtml.includes('data-workspace-scroller=""') && shellHtml.includes('data-workspace-screen="9"'), 'Navigation shell keeps the nine-Screen scroller')
+  check(!shellHtml.includes('data-workspace-rail') && !shellHtml.includes('data-screen-rail') && !shellHtml.includes('data-workspace-actions'), 'Navigation shell renders no side rails or Workspace actions bar')
+  const headerHtml = renderToStaticMarkup(createElement(TooltipProvider, null, createElement('div', null,
+    createElement(WorkspaceHeaderControls, { controller: nav, workspace }), createElement(ScreenNavigation, { controller: nav }),
+  )))
+  check(headerHtml.includes('data-workspace-create=""') && headerHtml.includes('data-workspace-menu=""') && headerHtml.includes('aria-label="Workspace 1"'), 'Header exposes workspace icons, creation and compact actions menu')
+  check(headerHtml.includes('data-screen-button="5"') && headerHtml.includes('data-screen-lock=""') && headerHtml.includes('aria-label="Go to Screen 1"'), 'Header exposes Screen 1–5 buttons and Screen Lock')
+  let toolLayout: StoredLayout = { containers: [], stackOrder: [] }
+  for (const tool of HOSTED_TOOLS) {
+    const next = appendToolContainer(toolLayout, tool), added = next.containers[next.containers.length - 1]
+    check(added.title === tool.identity.displayName && added.w === tool.defaultSize.w && added.h === tool.defaultSize.h && next.stackOrder.includes(added.id), `Manual ${tool.identity.displayName} Container uses Tool defaultSize`)
+    toolLayout = next
+  }
+} finally { await server.close() }
 console.log(`PASS: workspace navigation checks (${checks} assertions)`)
