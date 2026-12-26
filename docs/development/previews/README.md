@@ -23,32 +23,38 @@ stored only as the `PREVIEW_REPO_TOKEN` Actions secret in
 [`0xViz/0xviz.github.io`](https://github.com/0xViz/0xviz.github.io).
 
 Docs-only or non-browser changes may record `Preview: N/A` with a concrete reason; the preview
-workflow still publishes a preview for every same-repository PR so visual PRs do not depend on a
-manual classification step.
+workflow still publishes a preview for every PR so visual PRs do not depend on a manual
+classification step.
 
 ## Mechanics
 
 The tracked workflow is [`.github/workflows/pr-preview.yml`](../../../.github/workflows/pr-preview.yml).
 
-- On `opened`, `synchronize` or `reopened`, the workflow checks out the PR's exact head SHA, runs
-  `npm ci`, builds `dist/` with Vite base `/0xviz-previews/pr-<number>/<head-sha>/`, and writes the
-  build only to `pr-<number>/<head-sha>/` in the preview repository. It also writes
-  `pr-<number>/index.html` as a redirect to the current head artifact and records
-  `preview-meta.json`.
+- On `opened`, `synchronize` or `reopened`, the protected base-branch workflow runs an
+  unprivileged build job on a fresh runner without repository secrets. It checks out the PR's exact
+  head SHA, runs `npm ci`, builds `dist/` with Vite base
+  `/0xviz-previews/pr-<number>/<head-sha>/`, validates the static files, and uploads only `dist/` as
+  a short-lived artifact.
+- A separate privileged publish job on a fresh runner downloads and validates that artifact,
+  revalidates the live PR state and head SHA immediately before publication, and writes only
+  `pr-<number>/<head-sha>/` plus the `pr-<number>/index.html` redirect and `preview-meta.json` in the
+  preview repository. PR code never runs in the privileged job.
 - Every push replaces the whole `pr-<number>/` directory, so the stable PR URL resolves to the
   current head and superseded-head artifacts are not left behind.
 - The workflow updates the PR description with a current `Preview:` line and maintains one marker
   comment containing the preview URL, deployed head SHA, artifact path, workflow run link and
   retention/cleanup owner. Tester and Reviewer evidence can point at the same head.
-- On `closed` with `merged == true`, the workflow removes only `pr-<number>/` in the preview
-  repository and records the cleanup in the PR description and marker comment. A PR closed without
-  merging keeps its preview until the user explicitly requests cleanup.
-- `workflow_dispatch` takes `pr_number` and `operation`: `publish` updates the current head of an
-  open same-repository PR; `cleanup` retires the preview path of an already merged PR for rollout
+- On `closed` with `merged == true`, the cleanup job revalidates that the PR is merged and removes
+  only `pr-<number>/` in the preview repository, then records the cleanup in the PR description and
+  marker comment. A PR closed without merging keeps its preview until the user explicitly requests
+  cleanup.
+- `workflow_dispatch` takes `pr_number` and `operation`: `publish` builds and publishes the current
+  head of an open PR; `cleanup` retires the preview path of an already merged PR for rollout
   recovery. Both use the same scoped preview-repository mechanism.
-- Runs are serialized per PR (canceling only superseded work for that PR); cross-PR preview
-  repository writes retry with a rebase. The workflow does not run on a schedule, timer or external
-  webhook. Fork PRs are skipped because they do not receive repository secrets.
+- Runs are serialized per PR with a per-PR concurrency group shared by publish and cleanup; stale
+  publication or cleanup skips after live revalidation. Cross-PR preview repository writes retry
+  with a rebase. The workflow does not run on a schedule, timer or external webhook. Fork PRs use
+  the unprivileged build job without secrets and the same validated artifact publication path.
 
 ## Verification evidence
 
@@ -79,5 +85,7 @@ production. One repository secret is required before automated preview publicati
 If the secret is missing, the workflow stops with an explicit error, keeps existing previews in
 place, and no production deployment is attempted. If preview publication fails, the preview link is
 unavailable or stale and the PR is not merge-ready until the workflow succeeds at the current head.
-Cleanup failures keep the preview in place and must be reported as blockers rather than bypassed by
-deleting unrelated paths.
+Cleanup failures before removal keep the preview in place and must be reported as blockers rather
+than bypassed by deleting unrelated paths. If removal succeeds but recording the retirement on the
+PR fails, the preview is already removed and the failed run must be reported so the PR record can be
+repaired.
