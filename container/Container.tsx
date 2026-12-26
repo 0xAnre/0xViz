@@ -1,5 +1,5 @@
 import { XIcon } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import type { Tool } from '@/contracts/index.ts'
 import { CandlestickChartTool } from '@/tools/candlestick/CandlestickChartTool'
 import { KpiCardTool } from '@/tools/kpi-card/KpiCardTool'
@@ -7,7 +7,9 @@ import { LiquidationsTableTool } from '@/tools/liquidations-table/LiquidationsTa
 import { TradesTableTool } from '@/tools/trades-table/TradesTableTool'
 import { CompatibilityWarning } from '@/ui/compatibility'
 import { devPreviewRequirements } from '@/ui/compatibility/devPreview'
+import type { WidgetConfig } from '@/workspace/core'
 import { validateCompatibility, type ModuleRequirement } from '@/workspace/validation/validator'
+import { WidgetRuntimeContext, widgetRuntimeIdentity, type WidgetRuntimeIdentity, type WidgetRuntimePatch } from './widgetRuntime'
 
 /** Selector RGL uses to start a drag from the Header. */
 export const CONTAINER_DRAG_HANDLE_CLASS = 'container-drag-handle'
@@ -23,6 +25,10 @@ export interface ContainerProps {
   onInteract?: (id: string) => void
   /** Optional module requirements for the widget hosted in this Container. */
   requirements?: readonly ModuleRequirement[]
+  /** Persisted WidgetConfig seed for the Tool hosted in this Container. */
+  widget?: WidgetConfig
+  /** Persists runtime WidgetConfig patches for this Container. */
+  onWidgetUpdate?: (patch: WidgetRuntimePatch, identity?: WidgetRuntimeIdentity) => void
   children?: ReactNode
 }
 
@@ -30,7 +36,7 @@ export interface ContainerProps {
  * Reusable Container frame: Header (title, drag area, close action) and Body.
  * Canvas owns placement and stacking; this component holds no layout state.
  */
-export function Container({ id, title, onClose, onInteract, requirements, children }: ContainerProps) {
+export function Container({ id, title, onClose, onInteract, requirements, widget, onWidgetUpdate, children }: ContainerProps) {
   // DEV-only preview fixtures until workspace wiring supplies real requirements.
   const previewRequirements = import.meta.env.DEV && typeof window !== 'undefined'
     ? devPreviewRequirements(title, window.location.search)
@@ -40,6 +46,8 @@ export function Container({ id, title, onClose, onInteract, requirements, childr
   // Tool display names, or preset Container titles ending with the display name (`BTC Liquidations Table`, `BTC VWAP 15m · Candlestick Chart`).
   const tool = HOSTED_TOOLS.find((candidate) => title === candidate.identity.displayName || title === candidate.identity.id || title.endsWith(` ${candidate.identity.displayName}`))
   const ToolHeader = tool?.header, ToolBody = tool?.body
+  const identity = useMemo(() => widgetRuntimeIdentity(id, tool), [id, tool])
+  const runtime = useMemo(() => ({ widget, update: (patch: WidgetRuntimePatch) => onWidgetUpdate?.(patch, identity) }), [widget, onWidgetUpdate, identity])
 
   return (
     <section
@@ -48,29 +56,31 @@ export function Container({ id, title, onClose, onInteract, requirements, childr
       onPointerDownCapture={() => onInteract?.(id)}
       className="group/container flex h-full min-h-0 flex-col overflow-hidden rounded-lg bg-card text-xs/relaxed text-card-foreground ring-1 ring-foreground/10"
     >
-      <header
-        className={`${CONTAINER_DRAG_HANDLE_CLASS} flex shrink-0 cursor-grab items-center gap-1.5 px-2 pb-1 pt-1.5 active:cursor-grabbing`}
-      >
-        <h2 className={`min-w-0 ${ToolHeader ? 'max-w-[24%]' : 'max-w-[30%]'} shrink truncate text-xs font-semibold`}>{title}</h2>
-        {ToolHeader && <div className="flex min-w-0 flex-1 items-center"><ToolHeader instanceId={id} /></div>}
-        <div className="ml-auto shrink-0">
-          <button
-            type="button"
-            className={`${CONTAINER_CLOSE_CLASS} inline-flex size-5 items-center justify-center rounded-sm opacity-0 transition-opacity hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover/container:opacity-100`}
-            aria-label={`Close ${title}`}
-            onClick={() => onClose(id)}
-          >
-            <XIcon className="size-2.5" aria-hidden="true" />
-          </button>
+      <WidgetRuntimeContext.Provider value={runtime}>
+        <header
+          className={`${CONTAINER_DRAG_HANDLE_CLASS} flex shrink-0 cursor-grab items-center gap-1.5 px-2 pb-1 pt-1.5 active:cursor-grabbing`}
+        >
+          <h2 className={`min-w-0 ${ToolHeader ? 'max-w-[24%]' : 'max-w-[30%]'} shrink truncate text-xs font-semibold`}>{title}</h2>
+          {ToolHeader && <div className="flex min-w-0 flex-1 items-center"><ToolHeader instanceId={id} /></div>}
+          <div className="ml-auto shrink-0">
+            <button
+              type="button"
+              className={`${CONTAINER_CLOSE_CLASS} inline-flex size-5 items-center justify-center rounded-sm opacity-0 transition-opacity hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover/container:opacity-100`}
+              aria-label={`Close ${title}`}
+              onClick={() => onClose(id)}
+            >
+              <XIcon className="size-2.5" aria-hidden="true" />
+            </button>
+          </div>
+        </header>
+        <div
+          data-container-body=""
+          className="min-h-0 flex-1 overflow-auto px-2 pb-2 pt-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
+          {report && <CompatibilityWarning report={report} />}
+          {children ?? (ToolBody ? <ToolBody instanceId={id} /> : null)}
         </div>
-      </header>
-      <div
-        data-container-body=""
-        className="min-h-0 flex-1 overflow-auto px-2 pb-2 pt-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-      >
-        {report && <CompatibilityWarning report={report} />}
-        {children ?? (ToolBody ? <ToolBody instanceId={id} /> : null)}
-      </div>
+      </WidgetRuntimeContext.Provider>
     </section>
   )
 }

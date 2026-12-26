@@ -18,6 +18,8 @@ import {
   HOSTED_TOOLS,
 } from '@/container/Container'
 import { createContainerIdentity } from '@/container/identity'
+import type { WidgetRuntimeIdentity, WidgetRuntimePatch } from '@/container/widgetRuntime'
+import type { WidgetConfig } from '@/workspace/core'
 import type { StoredLayout } from '@/workspace/layoutStorage'
 import { WorkspaceNavigationShell, useWorkspaceNavigation, type WorkspaceNavigationController } from '@/ui/workspace-navigation'
 
@@ -82,7 +84,10 @@ function fromStoredLayout(stored: StoredLayout): CanvasState {
   return { containers, stackOrder: [...stored.stackOrder] }
 }
 
-export function CanvasScreen({ layout, active = true, onLayoutChange }: { layout: StoredLayout; active?: boolean; onLayoutChange: (layout: StoredLayout) => void }) {
+export function CanvasScreen({ layout, active = true, widgets, onLayoutChange, onWidgetUpdate }: {
+  layout: StoredLayout; active?: boolean; widgets?: readonly WidgetConfig[]; onLayoutChange: (layout: StoredLayout) => void
+  onWidgetUpdate?: (containerId: string, patch: WidgetRuntimePatch, identity?: WidgetRuntimeIdentity) => void
+}) {
   const { width, containerRef, mounted } = useContainerWidth()
   const [initialCanvas] = useState<CanvasState>(() => fromStoredLayout(layout))
   const [containers, setContainers] = useState<ContainerEntry[]>(initialCanvas.containers)
@@ -183,6 +188,7 @@ export function CanvasScreen({ layout, active = true, onLayoutChange }: { layout
   }, [active, createContainer, removeContainer])
 
   const layouts = useMemo(() => responsiveLayouts(containers), [containers])
+  const widgetByContainer = useMemo(() => new Map((widgets ?? []).map((widget) => [widget.containerId, widget] as const)), [widgets])
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col">
@@ -220,6 +226,8 @@ export function CanvasScreen({ layout, active = true, onLayoutChange }: { layout
                 <Container
                   id={id}
                   title={title}
+                  widget={widgetByContainer.get(id)}
+                  onWidgetUpdate={onWidgetUpdate ? (patch, identity) => onWidgetUpdate(id, patch, identity) : undefined}
                   onClose={removeContainer}
                   onInteract={bringToFront}
                 />
@@ -232,10 +240,26 @@ export function CanvasScreen({ layout, active = true, onLayoutChange }: { layout
   )
 }
 
-export interface CanvasProps { controller?: WorkspaceNavigationController }
-export function Canvas({ controller }: CanvasProps = {}) {
+export interface CanvasProps {
+  controller?: WorkspaceNavigationController
+  onWidgetUpdate?: (screenIndex: number, containerId: string, patch: WidgetRuntimePatch, identity?: WidgetRuntimeIdentity) => void
+}
+export function Canvas({ controller, onWidgetUpdate }: CanvasProps = {}) {
   const internal = useWorkspaceNavigation(), nav = controller ?? internal, workspaceId = nav.activeWorkspaceId
-  return <WorkspaceNavigationShell controller={nav} renderScreen={(screen, index, active) => <CanvasScreen layout={screen.layout} active={active} onLayoutChange={(layout) => nav.updateScreenLayout(workspaceId, index, layout)} />} />
+  return (
+    <WorkspaceNavigationShell
+      controller={nav}
+      renderScreen={(screen, index, active) => (
+        <CanvasScreen
+          layout={screen.layout}
+          widgets={screen.widgets}
+          active={active}
+          onLayoutChange={(layout) => nav.updateScreenLayout(workspaceId, index, layout)}
+          onWidgetUpdate={onWidgetUpdate ? (containerId, patch, identity) => onWidgetUpdate(index, containerId, patch, identity) : undefined}
+        />
+      )}
+    />
+  )
 }
 
 function stackIndex(order: string[], id: string): number {

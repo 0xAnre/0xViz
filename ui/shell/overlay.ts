@@ -9,7 +9,8 @@ export interface WorkspaceOverlay {
   readonly settings: Readonly<Record<string, JsonObject>>
 }
 export const emptyOverlay = (): WorkspaceOverlay => ({ widgets: {}, settings: {} })
-/** Merges shell additions into the controller configuration; widgets without a live Container are omitted. */
+/** Merges shell additions into the controller configuration; overlay widgets replace base widgets
+ * with the same containerId/screenIndex and widgets without a live Container are omitted. */
 export function mergeWorkspaceOverlay(base: WorkspaceConfig, overlay: WorkspaceOverlay): WorkspaceConfig {
   return {
     ...base,
@@ -19,10 +20,15 @@ export function mergeWorkspaceOverlay(base: WorkspaceConfig, overlay: WorkspaceO
         const containerIds = new Set(screen.layout.containers.map((container) => container.id))
         const existing = screen.widgets.filter((widget) => containerIds.has(widget.containerId))
         const known = new Set(existing.map((widget) => widget.containerId))
-        const added = additions
-          .filter((entry) => entry.screenIndex === index && containerIds.has(entry.widget.containerId) && !known.has(entry.widget.containerId))
-          .map((entry) => entry.widget)
-        return added.length === 0 && existing.length === screen.widgets.length ? screen : { ...screen, widgets: [...existing, ...added] }
+        // Later overlay entries for the same live Container win, replacing an existing base widget in place.
+        const replacementById = new Map<string, WidgetConfig>()
+        for (const entry of additions) {
+          if (entry.screenIndex === index && containerIds.has(entry.widget.containerId)) replacementById.set(entry.widget.containerId, entry.widget)
+        }
+        const widgets = existing.map((widget) => replacementById.get(widget.containerId) ?? widget)
+        for (const [containerId, widget] of replacementById) if (!known.has(containerId)) widgets.push(widget)
+        const changed = widgets.length !== screen.widgets.length || widgets.some((widget, widgetIndex) => widget !== screen.widgets[widgetIndex])
+        return changed ? { ...screen, widgets } : screen
       })
       const settings = overlay.settings[workspace.id]
       if (settings === undefined && screens.every((screen, index) => screen === workspace.screens[index])) return workspace

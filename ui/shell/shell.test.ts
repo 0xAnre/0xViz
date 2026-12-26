@@ -11,6 +11,7 @@ const server = await createServer({ server: { middlewareMode: true, hmr: false, 
 try {
   const overlay = await server.ssrLoadModule('/ui/shell/overlay.ts')
   const core = await server.ssrLoadModule('/workspace/core/index.ts')
+  const { applyWidgetRuntimePatch, useWidgetRuntime } = await server.ssrLoadModule('/container/widgetRuntime.ts')
   const { BTC_PRICE_CARD_PRESET, BTC_LIQUIDATIONS_TABLE_PRESET, BTC_CANDLESTICK_CHART_PRESET, BTC_VWAP_WORKSPACE_PRESET, presetAddition, validationWidget } = await server.ssrLoadModule('/workspace/presets/model.ts')
   const { validateCompatibility } = await server.ssrLoadModule('/workspace/validation/validator.ts')
   const { validateWidgetRequirements } = await server.ssrLoadModule('/workspace/validation/preset.ts')
@@ -25,8 +26,21 @@ try {
   const parsed = core.parseWorkspaceConfig(core.serializeWorkspaceConfig(merged))
   check(parsed && parsed.workspaces[0].screens[0].widgets.length === 1 && parsed.workspaces[0].screens[0].widgets[0].requiredModules.length === 2, 'composed workspace round-trips through canonical workspace storage')
   check(validateCompatibility({ modules: parsed.workspaces[0].screens[0].widgets[0].requiredModules }).compatible, 'composed widget requirements validate through the canonical validator')
+  const seededWidget = { ...widget, settings: { value: 'last-price', sparklineVariant: 'line', keep: true }, requiredModules: [{ id: 'kpi-card', version: '^0.1.0' }, { id: 'binance-usdm', version: '^0.1.0' }] }
+  const withSeededWidget = { ...withLayout, workspaces: withLayout.workspaces.map((ws: any) => ({ ...ws, screens: ws.screens.map((screen: any, index: number) => index === 0 ? { ...screen, widgets: [seededWidget] } : screen) })) }
+  const replacedWidget = { ...seededWidget, instrument: 'ETHUSDT', settings: { ...seededWidget.settings, sparklineVariant: 'bar' } }
+  const replaced = overlay.mergeWorkspaceOverlay(withSeededWidget, overlay.addOverlayWidget(overlay.emptyOverlay(), 'workspace-1', 0, replacedWidget))
+  check(replaced.workspaces[0].screens[0].widgets.length === 1 && replaced.workspaces[0].screens[0].widgets[0] === replacedWidget, 'overlay runtime widget replaces the existing base widget for the same containerId/screenIndex in place without duplicates')
+  const patched = applyWidgetRuntimePatch(seededWidget, { dataType: 'trades', instrument: 'SOLUSDT', settings: { sparklineVariant: 'line' } })
+  check(patched && patched.containerId === seededWidget.containerId && patched.toolId === 'kpi-card' && patched.connectorId === 'binance-usdm' && patched.dataType === 'trades' && patched.instrument === 'SOLUSDT' && patched.settings.value === 'last-price' && patched.settings.sparklineVariant === 'line' && patched.settings.keep === true && patched.requiredModules.length === 2, 'runtime patch merges selection and settings without losing unrelated fields')
+  const created = applyWidgetRuntimePatch(undefined, { connectorId: 'binance-usdm', dataType: 'candles', instrument: 'BTCUSDT', settings: { timeframe: '1m' }, requiredModules: [{ id: 'candlestick-chart', version: '^0.1.0' }, { id: 'binance-usdm', version: '^0.1.0' }] }, { containerId: 'manual-container', toolId: 'candlestick-chart', requiredModules: [{ id: 'candlestick-chart', version: '^0.1.0' }] })
+  check(created && created.containerId === 'manual-container' && created.toolId === 'candlestick-chart' && created.settings.timeframe === '1m' && created.requiredModules.length === 2, 'runtime patch creates a valid minimal WidgetConfig from Container Tool identity on first update')
+  check(applyWidgetRuntimePatch(undefined, { settings: { ignored: true } }) === undefined, 'runtime patch without a persisted seed or identity is a safe no-op')
+  const parsedPatch = core.parseWorkspaceConfig(core.serializeWorkspaceConfig(overlay.mergeWorkspaceOverlay(withSeededWidget, overlay.addOverlayWidget(overlay.emptyOverlay(), 'workspace-1', 0, patched))))
+  check(parsedPatch && parsedPatch.workspaces[0].screens.length === 9 && parsedPatch.workspaces[0].screens[0].widgets.length === 1 && parsedPatch.workspaces[0].screens[0].widgets[0].instrument === 'SOLUSDT' && parsedPatch.workspaces[0].screens[0].widgets[0].settings.value === 'last-price' && parsedPatch.workspaces[0].screens[0].widgets[0].settings.keep === true && parsedPatch.workspaces[0].screens[0].widgets[0].dataType === 'trades', 'runtime widget patch overlay round-trips through canonical workspace storage while preserving unrelated fields and screens')
   const closed = { ...withLayout, workspaces: withLayout.workspaces.map((ws: any) => ({ ...ws, screens: ws.screens.map((screen: any) => ({ ...screen, layout: { containers: [], stackOrder: [] } })) })) }
   check(overlay.mergeWorkspaceOverlay(closed, overlayWithWidget).workspaces[0].screens[0].widgets.length === 0, 'overlay hides widgets whose Container is no longer in the Screen layout')
+  check(overlay.mergeWorkspaceOverlay(closed, overlay.addOverlayWidget(overlay.emptyOverlay(), 'workspace-1', 0, patched)).workspaces[0].screens[0].widgets.length === 0, 'overlay replacement for a closed Container stays filtered out')
   const placed1 = overlay.addWidgetPlacement({ containers: [], stackOrder: [] }, container, widget)
   check(placed1.layout.containers[0].id === container.id && placed1.widget.containerId === container.id && placed1.layout.stackOrder[0] === container.id, 'placement preserves a preset Container identity when free')
   const placed2 = overlay.addWidgetPlacement(placed1.layout, container, widget)
@@ -42,6 +56,11 @@ try {
   // Container hosting and Canvas manual Tool selection after registering Liquidations Table metadata/Tool.
   const { Container, HOSTED_TOOLS } = await server.ssrLoadModule('/container/Container.tsx')
   const { CanvasScreen } = await server.ssrLoadModule('/canvas/Canvas.tsx')
+  const RuntimeProbe = () => { const runtime = useWidgetRuntime(); runtime.update({ settings: { ignored: true } }); return createElement('span', { 'data-runtime-seed': runtime.widget?.toolId ?? 'none' }) }
+  const seededHtml = render(Container, { id: container.id, title: container.title, widget: { ...widget }, onClose: () => {}, children: createElement(RuntimeProbe) })
+  const unseededHtml = render(Container, { id: 'container-manual', title: 'KPI Card', onClose: () => {} })
+  check(seededHtml.includes('data-runtime-seed="kpi-card"') && unseededHtml.includes('data-kpi-card-controls=""'), 'Container provides the persisted WidgetConfig seed to hosted components and stays safe without a seed or host callback')
+  check(render(RuntimeProbe).includes('data-runtime-seed="none"'), 'widget runtime hook is safe without a provider (undefined seed and no-op update)')
   check(HOSTED_TOOLS.map((tool: any) => tool.identity.id).join(',') === 'trades-table,kpi-card,candlestick-chart,liquidations-table', 'Container hosts all four Tools and keeps Trades Table first as Canvas default')
   const hostedLiq = HOSTED_TOOLS[3]
   check(hostedLiq.identity.id === 'liquidations-table' && hostedLiq.identity.displayName === 'Liquidations Table' && hostedLiq.identity.version === '0.1.0' && hostedLiq.identity.author === '0xViz' && moduleRegistry.get('liquidations-table')?.displayName === hostedLiq.identity.displayName && typeof hostedLiq.header === 'function' && typeof hostedLiq.body === 'function', 'Liquidations Table Tool is hosted with identity matching static metadata, Header and Body')
@@ -80,7 +99,7 @@ try {
   check(appSource.includes("from '@/ui/catalog/CapabilitiesCatalog'") && appSource.includes('listCatalog(moduleRegistry)') && appSource.includes('aria-expanded={catalogOpen}') && appSource.includes('id="capabilities-catalog"'), 'existing catalog wiring remains in App')
   check(!appSource.includes('widget-library') && !toolbarSource.includes('widget-library'), 'App/Toolbar keep feature module paths internal to the shell')
   check(toolbarSource.includes('ShellContext') && toolbarSource.includes('data-shell-toggle={id}') && toolbarSource.includes('0xViz'), 'Toolbar exposes shell panel entries and preserves brand')
-  check(shellSource.includes('useWorkspaceNavigation') && shellSource.includes('<Canvas key={revision} controller={controller} />') && shellSource.includes('WidgetLibrary') && shellSource.includes('AppearanceControls') && shellSource.includes('SharingPanel') && shellSource.includes('CompatibilityWarning'), 'shell mounts existing workspace navigation, appearance, library, sharing and warning components')
+  check(shellSource.includes('useWorkspaceNavigation') && shellSource.includes('<Canvas key={revision} controller={controller} onWidgetUpdate={updateWidgetConfig} />') && shellSource.includes('WidgetLibrary') && shellSource.includes('AppearanceControls') && shellSource.includes('SharingPanel') && shellSource.includes('CompatibilityWarning'), 'shell mounts existing workspace navigation, appearance, library, sharing and warning components')
   check(shellSource.includes('const TOOL_CHOICES: readonly AppearanceChoice[] = HOSTED_TOOLS.map((tool) => ({ id: tool.identity.id, label: tool.identity.displayName }))') && shellSource.includes('onAddPreset={shell.addPreset}'), 'shell appearance Tool choices derive from hosted Tools and Widget Library Add uses shell preset addition')
   check(shellSource.includes('validateWidgetRequirements(validationWidget(widget), moduleRegistry)') && shellSource.includes('readWorkspaceAppearance') && shellSource.includes('applyWorkspaceAppearance'), 'shell reuses feature controllers/validator rather than duplicating feature logic')
   check(!shellSource.includes('validateCompatibility(') && !shellSource.includes('semver') && !shellSource.includes('encodeShare(') && !shellSource.includes('createWorkspace(') && !shellSource.includes('fetch(') && !shellSource.includes('WebSocket'), 'shell adds no duplicate validator, sharing, workspace model, network or data code')
