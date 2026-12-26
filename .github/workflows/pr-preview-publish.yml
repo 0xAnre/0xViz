@@ -400,6 +400,7 @@ jobs:
     concurrency:
       group: 0xviz-pr-preview-status-${{ needs.publish.outputs.pr_number || needs.cleanup.outputs.pr_number || github.run_id }}
       cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       issues: write
@@ -437,10 +438,8 @@ jobs:
           if [ "$ACTION" = "publish" ]; then
             if [ "$STATE" = "open" ] && [ "$LIVE_SHA" = "$HEAD_SHA" ]; then
               STATUS=active
-            elif [ "$STATE" = "closed" ] && [ "$MERGED_AT" != "null" ] && [ -n "$MERGED_AT" ]; then
-              STATUS=retired
             else
-              echo "::notice::Skipping status write for superseded or closed-unmerged PR #${PR_NUMBER}"
+              echo "::notice::Skipping publication status for PR #${PR_NUMBER}; cleanup job owns retirement status"
               exit 0
             fi
           else

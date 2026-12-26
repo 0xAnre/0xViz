@@ -64,10 +64,11 @@ and
   the preview repository via git push compare-and-swap retries, revalidating live PR state before
   each push. A rejected push is retried from the latest `origin/main` with the mutation reapplied,
   and a publication is reconciled if the PR merged or moved during the push (closed-unmerged
-  previews are retained). Status writes run in a separate per-PR serialized record job that
-  revalidates live PR state/head before reconciling the PR description and owned marker comments;
-  duplicate bot marker comments are removed. The workflows do not run on a schedule, timer or
-  external webhook.
+  previews are retained). Status writes run in a separate per-PR serialized record job (with a
+  `queue: max` pending queue) that revalidates live PR state/head before reconciling the PR
+  description and owned marker comments; only the cleanup path writes retired status, and duplicate
+  bot marker comments are removed. The workflows do not run on a schedule, timer or external
+  webhook.
 
 ## Verification evidence
 
