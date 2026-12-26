@@ -1,10 +1,10 @@
 import { useMemo, useState } from 'react'
 import { CompatibilityWarning } from '@/ui/compatibility'
+import { Button } from '@/ui/primitives/button'
+import { HeaderSelect } from '@/ui/primitives/header-select'
+import { Textarea } from '@/ui/primitives/textarea'
 import type { MetadataLookup } from '@/workspace/validation/validator'
 import { WORKSPACE_PRESETS, decodeShare, encodeShare, type DecodedShare, type ShareDecodeResult, type ShareSource } from '@/workspace/sharing'
-
-const BUTTON = 'rounded-md bg-secondary px-2.5 py-1 text-xs font-medium text-secondary-foreground ring-1 ring-border hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50'
-const INPUT = 'w-full rounded-md border border-input bg-secondary px-2 py-1 font-mono text-[0.7rem] text-secondary-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring'
 
 export interface ShareExportControlsProps { readonly source: ShareSource; readonly includeWalletAddresses?: boolean }
 /** Export controls: JSON file download and Copy Code for a Widget or Workspace. */
@@ -23,8 +23,8 @@ export function ShareExportControls({ source, includeWalletAddresses = false }: 
       <h3 className="text-xs font-semibold">Export {source.kind}</h3>
       <p data-share-sanitized={encoded?.removed.length ?? 0} className="break-words text-muted-foreground">{encoded ? encoded.removed.length > 0 ? `Removed ${encoded.removed.length} private or unsupported field(s): ${encoded.removed.join(', ')}.` : 'No private or unsupported fields were found in this export.' : 'This configuration cannot be exported.'}</p>
       <div className="flex flex-wrap gap-2">
-        <button type="button" className={BUTTON} data-share-download="" disabled={!encoded} onClick={download}>Download JSON</button>
-        <button type="button" className={BUTTON} data-share-copy="" disabled={!encoded} onClick={copy}>Copy Code</button>
+        <Button type="button" size="sm" variant="outline" data-share-download="" disabled={!encoded} onClick={download}>Download JSON</Button>
+        <Button type="button" size="sm" variant="outline" data-share-copy="" disabled={!encoded} onClick={copy}>Copy Code</Button>
       </div>
       <p role="status" data-share-export-status="" className="min-h-4 break-words text-muted-foreground">{status}</p>
     </section>
@@ -46,23 +46,24 @@ export function ShareImportControls({ onOpen, registry, includeWalletAddresses =
   return (
     <section data-share-import="" className="flex flex-col gap-2">
       <h3 className="text-xs font-semibold">Import workspace or widget</h3>
-      <label className="flex flex-col gap-1 text-muted-foreground">Paste Code
-        <textarea data-share-code="" className={`${INPUT} min-h-16 resize-y`} value={code} placeholder="Paste a 0xViz share code (JSON)" onChange={(event) => setCode(event.target.value)} />
+      <label className="flex flex-col gap-1 text-xs text-muted-foreground">Paste Code
+        <Textarea data-share-code="" className="min-h-16 resize-y font-mono text-xs" value={code} placeholder="Paste a 0xViz share code (JSON)" onChange={(event) => setCode(event.target.value)} />
       </label>
       <div className="flex flex-wrap items-center gap-2">
-        <button type="button" className={BUTTON} data-share-import-code="" onClick={() => decode(code)}>Import code</button>
-        <button type="button" className={BUTTON} data-share-paste="" onClick={paste}>Paste Code</button>
-        <label className={`${BUTTON} inline-flex cursor-pointer items-center`}>Upload JSON
-          <input type="file" accept="application/json,.json" data-share-file="" className="sr-only" onChange={(event) => { void upload(event.target.files?.[0]); event.target.value = '' }} />
-        </label>
+        <Button type="button" size="sm" variant="outline" data-share-import-code="" onClick={() => decode(code)}>Import code</Button>
+        <Button type="button" size="sm" variant="outline" data-share-paste="" onClick={paste}>Paste Code</Button>
+        <Button asChild size="sm" variant="outline">
+          <label className="cursor-pointer">Upload JSON
+            <input type="file" accept="application/json,.json" data-share-file="" className="sr-only" onChange={(event) => { void upload(event.target.files?.[0]); event.target.value = '' }} />
+          </label>
+        </Button>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <label className="flex items-center gap-1 text-muted-foreground">Workspace preset
-          <select data-share-preset="" className={INPUT} value={presetId} onChange={(event) => setPresetId(event.target.value)}>
-            {WORKSPACE_PRESETS.map((preset) => <option key={preset.id} value={preset.id}>{preset.name}</option>)}
-          </select>
-        </label>
-        <button type="button" className={BUTTON} data-share-load-preset="" onClick={loadPreset}>Use preset code</button>
+        <div data-share-preset="" className="flex items-center gap-2 text-xs text-muted-foreground">
+          <span>Workspace preset</span>
+          <HeaderSelect id="share-preset" aria-label="Workspace preset" value={presetId} placeholder="Workspace preset" options={WORKSPACE_PRESETS.map((preset) => ({ value: preset.id, label: preset.name }))} onValueChange={setPresetId} className="w-[10rem]" />
+        </div>
+        <Button type="button" size="sm" variant="outline" data-share-load-preset="" onClick={loadPreset}>Use preset code</Button>
       </div>
       <p role="status" data-share-import-status="" className="min-h-4 break-words text-muted-foreground">{status}</p>
       {result && (result.ok ? (
@@ -71,20 +72,20 @@ export function ShareImportControls({ onOpen, registry, includeWalletAddresses =
           <CompatibilityWarning report={result.share.compatibility} />
           <p data-share-validation="" className="break-words text-muted-foreground">{result.share.compatibility.compatible ? `Compatibility validator passed (${result.share.compatibility.results.length} requirement(s)).` : `Compatibility validator found ${result.share.compatibility.issues.length} issue(s); opening is blocked.`}</p>
           {result.share.removed.length > 0 && <p data-share-import-removed="" className="break-words text-muted-foreground">{`Removed private or unsupported fields: ${result.share.removed.join(', ')}`}</p>}
-          <button type="button" className={BUTTON} data-share-open="" disabled={!result.share.canOpen} onClick={open}>Open imported {result.share.kind}</button>
+          <Button type="button" size="sm" variant="default" data-share-open="" disabled={!result.share.canOpen} onClick={open}>Open imported {result.share.kind}</Button>
         </div>
       ) : <p role="alert" data-share-error="" className="break-words text-destructive">{result.error}</p>)}
     </section>
   )
 }
 
-export interface SharingPanelProps { readonly source: ShareSource; readonly includeWalletAddresses?: boolean; readonly onOpen?: (share: DecodedShare) => void; readonly registry?: MetadataLookup }
+export interface SharingPanelProps { readonly source: ShareSource; readonly includeWalletAddresses?: boolean; readonly onOpen?: (share: DecodedShare) => void; readonly registry?: MetadataLookup; readonly embedded?: boolean }
 /** Share panel combining export and import controls for Workspace or single Widget integration (#78). */
-export function SharingPanel({ source, includeWalletAddresses, onOpen, registry }: SharingPanelProps) {
+export function SharingPanel({ source, includeWalletAddresses, onOpen, registry, embedded = false }: SharingPanelProps) {
   return (
-    <div data-sharing-panel="" className="flex flex-col gap-3 rounded-lg bg-card p-3 text-xs/relaxed text-card-foreground ring-1 ring-foreground/10">
-      <header className="border-b border-border pb-2"><h2 className="text-sm font-semibold">Share</h2>
-        <p className="text-muted-foreground">Local JSON export, import and Copy Code / Paste Code. No account, server or network request.</p></header>
+    <div data-sharing-panel="" className="flex flex-col gap-3 text-xs/relaxed text-card-foreground">
+      {!embedded && <header className="border-b border-border pb-2"><h2 className="text-xs font-semibold">Share</h2>
+        <p className="text-muted-foreground">Local JSON export, import and Copy Code / Paste Code. No account, server or network request.</p></header>}
       <ShareExportControls source={source} includeWalletAddresses={includeWalletAddresses} />
       <ShareImportControls onOpen={onOpen} registry={registry} includeWalletAddresses={includeWalletAddresses} />
     </div>

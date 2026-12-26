@@ -9,6 +9,8 @@ import { applyWidgetRuntimePatch, type WidgetRuntimeIdentity, type WidgetRuntime
 import { AppearanceControls, appearanceController, useAppearanceState, type AppearanceChoice } from '@/ui/appearance'
 import { CompatibilityWarning } from '@/ui/compatibility'
 import { SharingPanel } from '@/ui/sharing'
+import { Button } from '@/ui/primitives/button'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/ui/primitives/tooltip'
 import { WidgetLibrary, type WidgetLibrarySaveSource } from '@/ui/widget-library/WidgetLibrary'
 import { resolveActiveWorkspace, useWorkspaceNavigation, type WorkspaceNavigationController } from '@/ui/workspace-navigation'
 import { applyWorkspaceAppearance, readWorkspaceAppearance, serializeAppearanceSettings } from '@/workspace/appearance'
@@ -21,7 +23,6 @@ import { validateWidgetRequirements } from '@/workspace/validation/preset'
 import type { CompatibilityReport } from '@/workspace/validation/validator'
 import { addOverlayWidget, addWidgetPlacement, copyOverlayWorkspace, emptyOverlay, mergeWorkspaceOverlay, removeOverlayWorkspace, setOverlaySettings, type WorkspaceOverlay } from './overlay.ts'
 
-const BUTTON = 'inline-flex shrink-0 items-center justify-center gap-1 rounded-md bg-secondary px-2 py-1 text-xs font-medium text-secondary-foreground ring-1 ring-border hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-40'
 const PANELS = [['library', 'Widget Library'], ['appearance', 'Appearance'], ['sharing', 'Share'], ['compatibility', 'Compatibility']] as const
 export type ShellPanel = (typeof PANELS)[number][0]
 const PANEL_TITLES: Record<ShellPanel, string> = { library: 'Widget Library', appearance: 'Appearance', sharing: 'Share', compatibility: 'Compatibility' }
@@ -221,13 +222,13 @@ export function ShellPanels() {
   if (!shell.panel) return null
   const title = PANEL_TITLES[shell.panel]
   return (
-    <aside id={`shell-panel-${shell.panel}`} data-shell-panel={shell.panel} aria-label={`${title} panel`} className="fixed inset-y-0 left-9 z-50 flex w-[min(26rem,calc(100vw-2.25rem))] flex-col overflow-hidden border-r border-border bg-card shadow-2xl">
+    <aside id={`shell-panel-${shell.panel}`} data-shell-panel={shell.panel} aria-label={`${title} panel`} className="fixed bottom-2 left-2 top-11 z-50 flex w-[min(26rem,calc(100vw-1rem))] flex-col overflow-hidden rounded-lg bg-popover text-popover-foreground shadow-md ring-1 ring-foreground/10">
       <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3 py-2">
-        <h2 className="text-sm font-semibold text-card-foreground">{title}</h2>
-        <button type="button" data-shell-close="" aria-label={`Close ${title} panel`} className={`${BUTTON} size-6 p-0`} onClick={() => shell.setPanel(null)}><XIcon className="size-3.5" aria-hidden="true" /></button>
+        <h2 className="text-xs font-semibold">{title}</h2>
+        <TooltipProvider delayDuration={0}><Tooltip><TooltipTrigger asChild><Button type="button" variant="ghost" size="icon-sm" data-shell-close="" aria-label={`Close ${title} panel`} onClick={() => shell.setPanel(null)}><XIcon aria-hidden="true" /></Button></TooltipTrigger><TooltipContent>Close {title}</TooltipContent></Tooltip></TooltipProvider>
       </header>
       <div className="min-h-0 flex-1 overflow-auto p-3">
-        {shell.panel === 'library' && <WidgetLibrary key={shell.saveSource?.widget.containerId ?? 'blank'} saveSource={shell.saveSource} onAddPreset={shell.addPreset} />}
+        {shell.panel === 'library' && <WidgetLibrary embedded key={shell.saveSource?.widget.containerId ?? 'blank'} saveSource={shell.saveSource} onAddPreset={shell.addPreset} />}
         {shell.panel === 'appearance' && <AppearanceControls tools={shell.toolChoices} widgets={shell.widgetChoices} controller={appearanceController} />}
         {shell.panel === 'sharing' && <SharingSection />}
         {shell.panel === 'compatibility' && <CompatibilitySection />}
@@ -242,11 +243,11 @@ function SharingSection() {
   return (
     <div data-shell-sharing="" className="flex flex-col gap-3">
       <div role="group" aria-label="Share source" className="flex flex-wrap items-center gap-1">
-        <button type="button" data-shell-share-kind="workspace" aria-pressed={source.kind === 'workspace'} className={`${BUTTON} ${source.kind === 'workspace' ? 'bg-accent text-accent-foreground' : ''}`} onClick={() => setKind('workspace')}>Workspace</button>
-        <button type="button" data-shell-share-kind="widget" aria-pressed={source.kind === 'widget'} disabled={!shell.widgetSource} className={`${BUTTON} ${source.kind === 'widget' ? 'bg-accent text-accent-foreground' : ''}`} onClick={() => setKind('widget')}>Widget</button>
+        <Button type="button" size="sm" variant={source.kind === 'workspace' ? 'secondary' : 'ghost'} data-shell-share-kind="workspace" aria-pressed={source.kind === 'workspace'} onClick={() => setKind('workspace')}>Workspace</Button>
+        <Button type="button" size="sm" variant={source.kind === 'widget' ? 'secondary' : 'ghost'} data-shell-share-kind="widget" aria-pressed={source.kind === 'widget'} disabled={!shell.widgetSource} onClick={() => setKind('widget')}>Widget</Button>
         {!shell.widgetSource && <p data-shell-widget-share-reason="" className="text-xs text-muted-foreground">Add a widget to share a single widget.</p>}
       </div>
-      <SharingPanel source={source} onOpen={shell.openShare} registry={moduleRegistry} />
+      <SharingPanel embedded source={source} onOpen={shell.openShare} registry={moduleRegistry} />
     </div>
   )
 }
@@ -257,8 +258,8 @@ function CompatibilitySection() {
     <section aria-label="Widget compatibility" data-shell-compatibility="" className="flex flex-col gap-2 text-xs">
       <p data-shell-compatibility-status="" className="text-muted-foreground">{shell.reports.length === 0 ? 'No workspace widgets to validate.' : shell.incompatibleCount === 0 ? `All ${shell.reports.length} workspace widgets are compatible.` : `${shell.incompatibleCount} of ${shell.reports.length} workspace widgets need attention.`}</p>
       {shell.reports.map((entry) => (
-        <article key={`${entry.screenId}-${entry.containerId}`} data-shell-compatibility-widget={entry.containerId} className="rounded-md bg-background p-2 text-xs ring-1 ring-foreground/10">
-          <h3 className="mb-1 font-semibold">{entry.title}</h3>
+        <article key={`${entry.screenId}-${entry.containerId}`} data-shell-compatibility-widget={entry.containerId} className="border-b border-border pb-2 text-xs last:border-b-0 last:pb-0">
+          <h3 className="mb-1 text-xs font-semibold">{entry.title}</h3>
           {entry.report.compatible ? <p data-shell-compatible="true" className="text-muted-foreground">{summarizeCompatibilityReport(entry.report)}</p> : <CompatibilityWarning report={entry.report} />}
         </article>
       ))}
