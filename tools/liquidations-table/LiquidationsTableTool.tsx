@@ -3,35 +3,76 @@ import type { Tool, ToolMetadata, ToolViewProps } from '../../contracts/index.ts
 import type { ModuleRegistry } from '../../app/registry.ts'
 import { moduleRegistry } from '../../app/modules.ts'
 import { createBinanceUsdmConnector } from '../../connectors/binance/connector.ts'
+import { useWidgetRuntime, type WidgetRuntimePatch } from '../../container/widgetRuntime.ts'
 import { createLiquidationsEngine, type LiquidationsEngine } from '../../engine/index.ts'
 import { LiquidationsTable } from '../../ui/liquidations-table/LiquidationsTable.tsx'
+import type { WidgetConfig } from '../../workspace/core/model.ts'
 import {
   EMPTY_LIQUIDATIONS_TABLE_SELECTION, EMPTY_LIQUIDATIONS_TABLE_STATE, LIQUIDATIONS_TABLE_AUTHOR, LIQUIDATIONS_TABLE_ID, LIQUIDATIONS_TABLE_MENU_REASONS,
   LIQUIDATIONS_TABLE_METADATA, LIQUIDATIONS_TABLE_NAME, LIQUIDATIONS_TABLE_STATUS_LABELS, LIQUIDATIONS_TABLE_STATUS_MESSAGES, LIQUIDATIONS_TABLE_SUPPORTED_DATA,
   LIQUIDATIONS_TABLE_VALUE_LABEL, LIQUIDATIONS_TABLE_VERSION, LOADING_LIQUIDATIONS_TABLE_STATE, applyLiquidationsTableSelection, createLiquidationsTableDelivery,
   liquidationsTableConnectorOptions, liquidationsTableDataTypeOptions, liquidationsTableInstrumentOptions, liquidationsTableMenuAvailability,
   liquidationsTableRequestKey, liquidationsTableSelectionRequest, liquidationsTableValueOptions, toLiquidationsTableRows,
-  type LiquidationsTableSelection, type LiquidationsTableSelectionField, type LiquidationsTableState, type LiquidationsTableStatus,
+  type LiquidationsTableSelection, type LiquidationsTableSelectionField, type LiquidationsTableState, type LiquidationsTableStatus, type LiquidationsTableOption,
 } from './liquidationsTableModel.ts'
 /** One shared Liquidations engine; the lazy-CCXT connector opens no exchange connection until the first selection. */
 export const liquidationsEngine = createLiquidationsEngine([createBinanceUsdmConnector()])
-interface LiquidationsTableWidgetState { readonly selection: LiquidationsTableSelection }
+export interface LiquidationsTableWidgetState { readonly selection: LiquidationsTableSelection }
 const EMPTY_WIDGET_STATE: LiquidationsTableWidgetState = Object.freeze({ selection: EMPTY_LIQUIDATIONS_TABLE_SELECTION })
 const widgetStates = new Map<string, LiquidationsTableWidgetState>()
 const widgetListeners = new Map<string, Set<() => void>>()
+const hydratedInstances = new Set<string>()
 function writeWidgetState(instanceId: string, state: LiquidationsTableWidgetState): void {
   widgetStates.set(instanceId, state); for (const listener of widgetListeners.get(instanceId) ?? []) listener()
 }
+const liquidationsOptionEnabled = (options: readonly LiquidationsTableOption[], value: string): boolean => options.some((option) => option.value === value && !option.disabled)
+/** Restores a persisted Liquidations Table WidgetConfig once through existing menu/option validation; keeps Binance-only deferred rules and falls back safely. */
+export function hydrateLiquidationsTableWidgetState(widget: WidgetConfig | undefined): LiquidationsTableWidgetState {
+  if (!widget || widget.toolId !== LIQUIDATIONS_TABLE_ID) return EMPTY_WIDGET_STATE
+  let selection = EMPTY_LIQUIDATIONS_TABLE_SELECTION
+  const { connectorId, instrument, dataType } = widget
+  if (connectorId && liquidationsOptionEnabled(liquidationsTableConnectorOptions(moduleRegistry), connectorId)) {
+    selection = applyLiquidationsTableSelection(selection, 'connectorId', connectorId)
+    if (instrument && liquidationsOptionEnabled(liquidationsTableInstrumentOptions(moduleRegistry, connectorId), instrument)) {
+      selection = applyLiquidationsTableSelection(selection, 'instrument', instrument)
+      if (dataType && liquidationsOptionEnabled(liquidationsTableDataTypeOptions(moduleRegistry, connectorId, instrument), dataType)) {
+        selection = applyLiquidationsTableSelection(selection, 'dataType', dataType)
+        const value = widget.settings.value
+        if (typeof value === 'string' && liquidationsOptionEnabled(liquidationsTableValueOptions(liquidationsTableMenuAvailability(selection)), value)) selection = applyLiquidationsTableSelection(selection, 'value', value)
+      }
+    }
+  }
+  return { selection }
+}
+/** Persisted runtime patch for user Liquidations Table changes; empty optional fields are omitted so canonical WidgetConfig storage round-trips. */
+export function liquidationsTableWidgetRuntimePatch(state: LiquidationsTableWidgetState): WidgetRuntimePatch {
+  const { selection } = state
+  return {
+    ...(selection.connectorId ? { connectorId: selection.connectorId } : {}),
+    ...(selection.instrument ? { instrument: selection.instrument } : {}),
+    ...(selection.dataType ? { dataType: selection.dataType } : {}),
+    settings: { value: selection.value },
+  }
+}
+function ensureLiquidationsTableWidgetState(instanceId: string, widget: WidgetConfig | undefined): void {
+  if (hydratedInstances.has(instanceId)) return
+  hydratedInstances.add(instanceId)
+  writeWidgetState(instanceId, hydrateLiquidationsTableWidgetState(widget))
+}
 /** Per-Container selection shared by the Tool Header controls and Body; exported for preview/test harnesses. */
 export function useLiquidationsTableWidgetState(instanceId: string) {
+  const { widget, update: persistWidget } = useWidgetRuntime()
+  ensureLiquidationsTableWidgetState(instanceId, widget)
   const subscribe = useCallback((listener: () => void) => {
     const listeners = widgetListeners.get(instanceId) ?? new Set<() => void>(); listeners.add(listener); widgetListeners.set(instanceId, listeners)
     return () => { listeners.delete(listener); if (listeners.size === 0) widgetListeners.delete(instanceId) }
   }, [instanceId])
-  const state = useSyncExternalStore(subscribe, () => widgetStates.get(instanceId) ?? EMPTY_WIDGET_STATE, () => EMPTY_WIDGET_STATE)
+  const state = useSyncExternalStore(subscribe, () => widgetStates.get(instanceId) ?? EMPTY_WIDGET_STATE, () => widgetStates.get(instanceId) ?? EMPTY_WIDGET_STATE)
   const update = useCallback((change: (current: LiquidationsTableWidgetState) => LiquidationsTableWidgetState) => {
-    writeWidgetState(instanceId, change(widgetStates.get(instanceId) ?? EMPTY_WIDGET_STATE))
-  }, [instanceId])
+    const next = change(widgetStates.get(instanceId) ?? EMPTY_WIDGET_STATE)
+    writeWidgetState(instanceId, next)
+    persistWidget(liquidationsTableWidgetRuntimePatch(next))
+  }, [instanceId, persistWidget])
   return [state, update] as const
 }
 const MENU_CLASS = 'h-5 max-w-[8.5rem] min-w-0 rounded-sm border border-border bg-popover px-1 text-[0.65rem] text-popover-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-40'

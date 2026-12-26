@@ -1,6 +1,9 @@
 /** Deterministic Liquidations Table checks: bounded rows, formatting, selection, states, throttle, malformed drops, sharing and policy. */
 // @ts-expect-error Node builtin resolves at runtime; the repo has no @types/node (same as existing tool tests).
 import { readFileSync } from 'node:fs'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { createServer } from 'vite'
 import type { Connector, ConnectorMetadata, Liquidation, LiquidationsListener, LiquidationsSubscription, TradesSubscription } from '../../contracts/index.ts'
 import { createModuleRegistry } from '../../app/registry.ts'
 import { createLiquidationsEngine } from '../../engine/index.ts'
@@ -112,4 +115,37 @@ check(!toolSource.includes('Math.random') && !toolSource.includes('demo'), 'Liqu
 check(tableSource.includes('data-liquidations-table=""') && tableSource.includes('data-liquidations-row=""') && ['Time', 'Side', 'Price', 'Quantity', 'Notional'].every((heading) => tableSource.includes(`>${heading}</th>`)), 'presentational table renders bounded rows with Time, Side, Price, Quantity and Notional columns')
 check(['tabular-nums', 'text-right', 'text-left', 'text-muted-foreground', 'bg-card', 'text-card-foreground', 'border-border', 'style={{ color: row.tone }}'].every((token) => tableSource.includes(token)) && !/#[0-9a-fA-F]{3,8}\b/.test(tableSource), 'Liquidations Table uses semantic theme tokens and tabular alignment without raw hex colours')
 check(previewSource.includes('data-preview-harness') && previewSource.includes('data-preview-theme') && previewSource.includes('data-liquidations-table') && previewSource.includes('extendedCapabilities'), 'local-only preview harness is present and uses extendedCapabilities metadata shape')
+const server = await createServer({ server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom', logLevel: 'error' })
+try {
+  const { hydrateLiquidationsTableWidgetState, liquidationsTableWidgetRuntimePatch } = await server.ssrLoadModule('/tools/liquidations-table/LiquidationsTableTool.tsx')
+  const { applyWidgetRuntimePatch } = await server.ssrLoadModule('/container/widgetRuntime.ts')
+  const { Container } = await server.ssrLoadModule('/container/Container.tsx')
+  const { BTC_LIQUIDATIONS_TABLE_PRESET } = await server.ssrLoadModule('/workspace/presets/model.ts')
+  const presetWidget = BTC_LIQUIDATIONS_TABLE_PRESET.widget, emptyState = { selection: EMPTY_LIQUIDATIONS_TABLE_SELECTION }
+  const presetState = hydrateLiquidationsTableWidgetState(presetWidget)
+  same(presetState, { selection: { connectorId: 'binance-usdm', instrument: 'BTCUSDT', dataType: 'liquidations', value: LIQUIDATIONS_TABLE_VALUE } }, 'BTC Liquidations Table preset restores its Binance USD-M BTCUSDT Liquidations selection')
+  same(liquidationsTableSelectionRequest(presetState.selection), { connectorId: 'binance-usdm', dataType: 'liquidations', instrument: 'BTCUSDT' }, 'restored Liquidations preset auto-loads its shared Liquidations request')
+  same(hydrateLiquidationsTableWidgetState(undefined), emptyState, 'manual Liquidations Table without a WidgetConfig stays empty')
+  same(hydrateLiquidationsTableWidgetState({ ...presetWidget, toolId: 'trades-table' }), emptyState, 'mismatched Tool WidgetConfig falls back to empty Liquidations state')
+  same(hydrateLiquidationsTableWidgetState({ ...presetWidget, connectorId: 'lighter' }), emptyState, 'deferred Lighter Liquidations preset falls back safely to empty and keeps the Binance-only rule')
+  same(hydrateLiquidationsTableWidgetState({ ...presetWidget, connectorId: 'hyperliquid' }), emptyState, 'incompatible preset Connector falls back to empty Liquidations state')
+  same(hydrateLiquidationsTableWidgetState({ ...presetWidget, instrument: 'ETHUSDT' }), { selection: { connectorId: 'binance-usdm', instrument: '', dataType: '', value: '' } }, 'unsupported preset Instrument stops hydration at the Connector')
+  same(hydrateLiquidationsTableWidgetState({ ...presetWidget, dataType: 'trades' }), { selection: { connectorId: 'binance-usdm', instrument: 'BTCUSDT', dataType: '', value: '' } }, 'unsupported preset Data type stops before Value')
+  same(hydrateLiquidationsTableWidgetState({ ...presetWidget, settings: { value: 'bogus' } }), { selection: { connectorId: 'binance-usdm', instrument: 'BTCUSDT', dataType: 'liquidations', value: '' } }, 'invalid preset Value falls back safely')
+  const changed = { selection: { connectorId: 'binance-usdm', instrument: 'BTCUSDT', dataType: 'liquidations', value: LIQUIDATIONS_TABLE_VALUE } }
+  const patch = liquidationsTableWidgetRuntimePatch(changed)
+  same(patch, { connectorId: 'binance-usdm', instrument: 'BTCUSDT', dataType: 'liquidations', settings: { value: LIQUIDATIONS_TABLE_VALUE } }, 'Liquidations Table user changes serialize to a selection and settings patch')
+  const seeded = { ...presetWidget, settings: { ...presetWidget.settings, keep: true } }, persisted = applyWidgetRuntimePatch(seeded, patch)
+  check(persisted && persisted.connectorId === 'binance-usdm' && persisted.instrument === 'BTCUSDT' && persisted.dataType === 'liquidations' && persisted.settings.value === LIQUIDATIONS_TABLE_VALUE && persisted.settings.keep === true && persisted.requiredModules.length === 2, 'runtime patch persists Liquidations changes and preserves unrelated settings and modules')
+  same(hydrateLiquidationsTableWidgetState(persisted), changed, 'reload hydration restores persisted Liquidations changes')
+  same(liquidationsTableWidgetRuntimePatch({ selection: { connectorId: 'binance-usdm', instrument: '', dataType: '', value: '' } }), { connectorId: 'binance-usdm', settings: { value: '' } }, 'partial Liquidations selection omits empty optional fields so canonical WidgetConfig storage stays valid')
+  const html = renderToStaticMarkup(createElement(Container, { id: 'ds3-liq-preset', title: BTC_LIQUIDATIONS_TABLE_PRESET.container.title, widget: { ...presetWidget, containerId: 'ds3-liq-preset' }, onClose: () => {} }))
+  const selectedOption = (value: string, label: string): string => `<option value="${value}" selected="">${label}</option>`
+  check(html.includes('data-liquidations-table-instrument="BTCUSDT"') && [selectedOption('binance-usdm', 'Binance USD-M'), selectedOption('BTCUSDT', 'BTCUSDT USD-M perpetual'), selectedOption('liquidations', 'Liquidations'), selectedOption(LIQUIDATIONS_TABLE_VALUE, LIQUIDATIONS_TABLE_VALUE_LABEL)].every((marker) => html.includes(marker)), 'hosted Liquidations Header controls and Body restore the BTC Liquidations Table preset selections')
+  const blankHtml = renderToStaticMarkup(createElement(Container, { id: 'ds3-liq-blank', title: 'Liquidations Table', onClose: () => {} }))
+  check(blankHtml.includes('data-liquidations-table-instrument=""') && !blankHtml.includes('value="BTCUSDT" selected=""') && blankHtml.includes('Lighter — Liquidations Table only supports Binance USD-M in the first release; Lighter Liquidations is deferred.'), 'manual Liquidations Container stays empty and preserves the deferred Lighter selector reason')
+  check(toolSource.includes('useWidgetRuntime') && toolSource.includes('hydratedInstances.has(instanceId)') && toolSource.includes('ensureLiquidationsTableWidgetState(instanceId, widget)') && toolSource.includes('persistWidget(liquidationsTableWidgetRuntimePatch(next))'), 'Liquidations Table hydrates once from the Container runtime seed and persists user updates without hydration loops')
+} finally {
+  await server.close()
+}
 console.log(`PASS: liquidations table checks (${checks} assertions)`)
