@@ -60,12 +60,14 @@ export function anchoredVwapStyles(drawing: Drawing, colors: DrawingThemeColors)
     : undefined
   return { line, bands }
 }
-/** Chart-space line/band hit test using the latest computed value at or before the pointer time. */
+/** Chart-space line/band hit test using the latest computed value at or before the pointer time; hidden bands and unrendered single-point series are excluded. */
 export function hitTestAnchoredVwap(drawing: Drawing, candles: readonly Candle[], point: DrawingPoint, tolerance: number): boolean {
   if (!isFiniteNumber(point.time) || !isFiniteNumber(point.price) || !isFiniteNumber(tolerance) || tolerance < 0) return false
   const anchor = drawing.points[0]
   if (!anchor || point.time < anchor.time) return false
+  const showBands = drawing.settings.showBands !== false
   for (const series of anchoredVwapOutput(drawing, candles).series) {
+    if (series.points.length < 2 || (!showBands && series.key !== 'vwap')) continue
     let value: number | undefined
     for (const candidate of series.points) { if (candidate.time <= point.time) value = candidate.value; else break }
     if (value !== undefined && Math.abs(value - point.price) <= tolerance) return true
