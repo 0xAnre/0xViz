@@ -91,8 +91,6 @@ jobs:
                 exit 1
               fi
               ;;
-            workflow_dispatch)
-              ;;
             *)
               echo "skip=true" >> "$GITHUB_OUTPUT"
               echo "::notice::Unsupported build workflow event ${RUN_EVENT}; skipping"
@@ -140,15 +138,15 @@ jobs:
         run: |
           set -euo pipefail
           test -f dist/index.html
-          if find dist -type l | grep -q .; then
+          if [ -n "$(find dist -type l -print -quit)" ]; then
             echo "::error::Preview artifact contains symlinks"
             exit 1
           fi
-          if find dist -name .git | grep -q .; then
+          if [ -n "$(find dist -name .git -print -quit)" ]; then
             echo "::error::Preview artifact contains .git metadata"
             exit 1
           fi
-          if find dist ! -type f ! -type d | grep -q .; then
+          if [ -n "$(find dist ! -type f ! -type d -print -quit)" ]; then
             echo "::error::Preview artifact contains non-file entries"
             exit 1
           fi
@@ -224,36 +222,45 @@ jobs:
             if git push origin HEAD:main; then
               PR_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}")
               STATE=$(printf '%s' "$PR_JSON" | jq -r '.state')
+              MERGED_AT=$(printf '%s' "$PR_JSON" | jq -r '.merged_at')
               LIVE_SHA=$(printf '%s' "$PR_JSON" | jq -r '.head.sha')
               if [ "$STATE" = "open" ] && [ "$LIVE_SHA" = "$HEAD_SHA" ]; then
                 echo "published=true" >> "$GITHUB_OUTPUT"
                 exit 0
               fi
-              echo "::notice::PR #${PR_NUMBER} changed after preview push; reconciling stale preview artifact"
-              reconciled=0
-              for reconcile_attempt in 1 2 3 4 5; do
-                git fetch origin main
-                git checkout -B main origin/main
-                if [ ! -d "pr-${PR_NUMBER}/${HEAD_SHA}" ]; then
-                  reconciled=1
-                  break
+              reconcile=false
+              if [ "$STATE" = "open" ] && [ "$LIVE_SHA" != "$HEAD_SHA" ]; then
+                reconcile=true
+              elif [ "$STATE" = "closed" ] && [ "$MERGED_AT" != "null" ] && [ -n "$MERGED_AT" ]; then
+                reconcile=true
+              fi
+              if [ "$reconcile" = "true" ]; then
+                echo "::notice::PR #${PR_NUMBER} changed after preview push; reconciling stale preview artifact"
+                reconciled=0
+                for reconcile_attempt in 1 2 3 4 5; do
+                  git fetch origin main
+                  git checkout -B main origin/main
+                  if [ ! -d "pr-${PR_NUMBER}/${HEAD_SHA}" ]; then
+                    reconciled=1
+                    break
+                  fi
+                  rm -rf "pr-${PR_NUMBER}"
+                  git add -A
+                  if git diff --cached --quiet; then
+                    reconciled=1
+                    break
+                  fi
+                  git commit -m "Preview PR #${PR_NUMBER}: reconcile stale publication ${HEAD_SHA:0:7}"
+                  if git push origin HEAD:main; then
+                    reconciled=1
+                    break
+                  fi
+                  echo "Reconciliation push rejected; retrying from latest origin/main (attempt ${reconcile_attempt})"
+                done
+                if [ "$reconciled" -ne 1 ]; then
+                  echo "::error::Could not reconcile stale preview publication for PR #${PR_NUMBER}"
+                  exit 1
                 fi
-                rm -rf "pr-${PR_NUMBER}"
-                git add -A
-                if git diff --cached --quiet; then
-                  reconciled=1
-                  break
-                fi
-                git commit -m "Preview PR #${PR_NUMBER}: reconcile stale publication ${HEAD_SHA:0:7}"
-                if git push origin HEAD:main; then
-                  reconciled=1
-                  break
-                fi
-                echo "Reconciliation push rejected; retrying from latest origin/main (attempt ${reconcile_attempt})"
-              done
-              if [ "$reconciled" -ne 1 ]; then
-                echo "::error::Could not reconcile stale preview publication for PR #${PR_NUMBER}"
-                exit 1
               fi
               echo "published=false" >> "$GITHUB_OUTPUT"
               exit 0
@@ -319,6 +326,43 @@ jobs:
           else
             jq -n --rawfile body "$COMMENT_FILE" '{body:$body}' | \
               gh api --method POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" --input - >/dev/null
+          fi
+          PR_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}")
+          STATE=$(printf '%s' "$PR_JSON" | jq -r '.state')
+          MERGED_AT=$(printf '%s' "$PR_JSON" | jq -r '.merged_at')
+          if [ "$STATE" = "closed" ] && [ "$MERGED_AT" != "null" ] && [ -n "$MERGED_AT" ]; then
+            RETIRED_LINE="Preview: N/A — preview retired after merge"
+            gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json body --jq '.body // ""' > "$BODY_FILE"
+            python3 - "$BODY_FILE" "$RETIRED_LINE" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1])
+          replacement = sys.argv[2]
+          text = path.read_text()
+          pattern = re.compile(r'^Preview:.*$', re.MULTILINE)
+          if pattern.search(text):
+              text = pattern.sub(lambda _match: replacement, text, count=1)
+          else:
+              text = text.rstrip() + '\n\n' + replacement + '\n'
+          path.write_text(text)
+          PY
+            jq -n --rawfile body "$BODY_FILE" '{body:$body}' | \
+              gh api --method PATCH "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --input - >/dev/null
+            RETIRED_COMMENT="${RUNNER_TEMP}/preview-comment-retired-${PR_NUMBER}.md"
+            {
+              printf '%s\n' '<!-- 0xviz-preview -->'
+              printf '### 0xViz PR preview — retired\n\n'
+              printf 'Preview for PR #%s was removed after confirmed merge. Only `pr-%s/` was removed; production was not touched.\n\n' "$PR_NUMBER" "$PR_NUMBER"
+              printf -- '- **Cleanup run:** %s\n' "$RUN_URL"
+            } > "$RETIRED_COMMENT"
+            RETIRED_ID=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+              --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- 0xviz-preview -->"))) | .id' | head -n 1)
+            if [ -n "$RETIRED_ID" ]; then
+              jq -n --rawfile body "$RETIRED_COMMENT" '{body:$body}' | \
+                gh api --method PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${RETIRED_ID}" --input - >/dev/null
+            fi
           fi
 
   cleanup:

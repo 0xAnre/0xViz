@@ -56,10 +56,9 @@ and
   push attempt and removes only `pr-<number>/` in the preview repository, then records the cleanup
   in the PR description and marker comment. A PR closed without merging keeps its preview until
   the user explicitly requests cleanup.
-- Manual `workflow_dispatch` on the build workflow takes `pr_number` and builds an open PR; manual
-  `workflow_dispatch` on the publish workflow takes a merged `pr_number` and retires its preview for
-  rollout recovery. Build dispatch is available after merge; neither dispatch is a scheduled or
-  polling trigger.
+- Manual `workflow_dispatch` on the publish workflow takes a merged `pr_number` and retires its
+  preview for rollout recovery. The build workflow intentionally has no manual dispatch of
+  untrusted PR heads; it runs only from `pull_request` events with paths that can affect the app.
 - Publication and cleanup do not use cancelling concurrency; they serialize validated mutations at
   the preview repository via git push compare-and-swap retries, revalidating live PR state before
   each push. A rejected push is retried from the latest `origin/main` with the mutation reapplied,
