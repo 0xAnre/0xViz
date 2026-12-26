@@ -292,4 +292,38 @@ for (const key of ['notePhone3', 'notePhone4', 'notePhone5', 'notePhone6', 'note
 check(!realPersonalExport.code.includes('Pennsylvania') && !realPersonalExport.code.includes('John Smith'), 'real personal fixture values are omitted')
 for (const phone of ['(555) 010-0100', '555-0100', '+15550100', '555 0100', '123-4567']) check(!realPersonalExport.code.includes(phone), `real phone fixture ${phone} is omitted while safe decimals survive`)
 sameAs(ok(decodeShare(realPersonalExport.code)).workspace?.settings, { keep: 'safe', safePrice: '123.4567' }, 'safe decimal price string survives alongside real personal-data rejection')
+// Reviewer 2 fix-round 2: mixed-case raw HTML event-handler attributes are rejected case-insensitively; safe camel keys and prose remain.
+const mixedHandlerSettings: JsonObject = { keep: 'safe', oneTime: true, onboardComplete: true, onboardingComplete: true, safeOnEqualsProse: 'the oneTime = true and onboardComplete = true flags are documented product terms',
+  mixedDiv: '<div onmouseEnter=doThing()>', mixedDiv2: '<div onMouseEnter=doThing()>', mixedAttr: 'onmouseEnter=doThing()', mixedAttr2: 'onMouseEnter=doThing()', mixedQuoted: '<button onmouseLeave="doThing()">', mixedKeyDown: 'please avoid onkeyDown=runThing()' }
+const mixedHandlerExport = encodeShare({ kind: 'workspace', workspace: withSettings(mixedHandlerSettings) })
+for (const key of ['mixedDiv', 'mixedDiv2', 'mixedAttr', 'mixedAttr2', 'mixedQuoted', 'mixedKeyDown']) check(mixedHandlerExport.removed.includes(`workspace.settings.${key}`) && mixedHandlerExport.removed.includes(`widgets.container-1.settings.${key}`), `mixed-case handler attribute ${key} is removed and reported`)
+check(!mixedHandlerExport.code.includes('doThing') && !mixedHandlerExport.code.includes('runThing') && !mixedHandlerExport.code.includes('onmouseEnter') && !mixedHandlerExport.code.includes('onMouseEnter') && !mixedHandlerExport.code.includes('onmouseLeave') && !mixedHandlerExport.code.includes('onkeyDown'), 'mixed-case handler attribute fixtures are omitted from export')
+const safeMixedSettings = { keep: 'safe', oneTime: true, onboardComplete: true, onboardingComplete: true, safeOnEqualsProse: 'the oneTime = true and onboardComplete = true flags are documented product terms' }
+const mixedHandlerDecoded = ok(decodeShare(mixedHandlerExport.code))
+sameAs(mixedHandlerDecoded.workspace?.settings, safeMixedSettings, 'mixed-case handler attributes are removed while safe camel keys and safe prose remain')
+sameAs(mixedHandlerDecoded.workspace?.screens[0].widgets[0].settings, safeMixedSettings, 'widget-side mixed-case handler sanitization matches workspace')
+const injectedMixedShare = ok(decodeShare(JSON.stringify({ format: SHARE_FORMAT, formatVersion: SHARE_FORMAT_VERSION, kind: 'workspace', payload: { workspace: withSettings({ keep: 'safe', oneTime: true, injectedMixed: '<div onmouseEnter=doThing()>' }) } })))
+check(injectedMixedShare.removed.includes('workspace.settings.injectedMixed') && !JSON.stringify(injectedMixedShare).includes('doThing') && !JSON.stringify(injectedMixedShare).includes('onmouseEnter'), 'import rejects injected mixed-case handler attribute without leaking it')
+sameAs(injectedMixedShare.workspace?.settings, { keep: 'safe', oneTime: true }, 'import keeps safe camel key while dropping mixed-case handler value')
+const mixedHandlerOptIn = encodeShare({ kind: 'workspace', workspace: withSettings(mixedHandlerSettings) }, { includeWalletAddresses: true })
+check(!mixedHandlerOptIn.code.includes('doThing') && !mixedHandlerOptIn.code.includes('runThing') && !mixedHandlerOptIn.code.includes('onmouseEnter') && !mixedHandlerOptIn.code.includes('onMouseEnter'), 'wallet opt-in never preserves mixed-case handler attributes')
+// Reviewer 2 fix-round 2: BIP-173/BIP-350 HRP syntax (punctuation/digit-led, internal '1', uppercase) is detected; safe non-address strings remain.
+const bipHrpFixtures: Readonly<Record<string, string>> = {
+  bipQuestionLower: '?1v759aa', bipQuestionUpper: '?1V759AA', bipQuestionClassic: '?1ezyfcl', bipDigitHrp: '11qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqc8247j',
+  bipInternalOneHrp: 'an83characterlonghumanreadablepartthatcontainsthenumber1andtheexcludedcharactersbio1tt5tgs', bipShortLower: 'a12uel5l', bipShortUpper: 'A12UEL5L', bipBech32mLower: 'a1lqfn3a', bipBech32mUpper: 'A1LQFN3A',
+  bipSplitHrp: 'split1checkupstagehandshakeupstreamerranterredcaperred2y9e3w', bipClassicHrp: 'abcdef1qpzry9x8gf2tvdw0s3jn54khce6mua7lmqqqxw' }
+const safeNonAddressSettings = { keep: 'safe', safePrice: '123.4567', safeDecimalProse: 'price 123.4567 and version 1.2.3', safeTimeframe: '1h', safeSymbol: 'BTCUSDT', safeTitle: 'Moving Average (20)', safeLabel: 'Order Book Depth', safeProse: 'Use price function optionally', safeOneTerms: 'oneTime and onboardComplete = true product flags', safeCount: 2 }
+const bipHrpSettings: JsonObject = { ...bipHrpFixtures, ...safeNonAddressSettings }
+const bipHrpExport = encodeShare({ kind: 'workspace', workspace: withSettings(bipHrpSettings) })
+for (const [key, fixture] of Object.entries(bipHrpFixtures)) {
+  check(!bipHrpExport.code.includes(fixture), `BIP HRP fixture ${key} is omitted by default`)
+  check(bipHrpExport.removed.includes(`workspace.settings.${key}`) && bipHrpExport.removed.includes(`widgets.container-1.settings.${key}`), `BIP HRP fixture ${key} is removed and reported on workspace and widget settings`)
+}
+sameAs(ok(decodeShare(bipHrpExport.code)).workspace?.settings, safeNonAddressSettings, 'safe non-address strings survive BIP HRP sanitization')
+const bipHrpOptIn = encodeShare({ kind: 'workspace', workspace: withSettings(bipHrpSettings) }, { includeWalletAddresses: true })
+for (const [key, fixture] of Object.entries(bipHrpFixtures)) check(bipHrpOptIn.code.includes(fixture), `wallet opt-in preserves BIP HRP fixture ${key}`)
+const bipHrpOptInDecoded = ok(decodeShare(bipHrpOptIn.code, { includeWalletAddresses: true })).workspace?.settings as JsonObject
+for (const key of Object.keys(bipHrpFixtures)) equal(bipHrpOptInDecoded[key], bipHrpFixtures[key], `wallet opt-in import preserves BIP HRP fixture ${key}`)
+const bipHrpDefaultFromOptIn = ok(decodeShare(bipHrpOptIn.code)).workspace?.settings as JsonObject
+for (const key of Object.keys(bipHrpFixtures)) equal(bipHrpDefaultFromOptIn[key], undefined, `default import still omits opted-in BIP HRP fixture ${key}`)
 console.log(`PASS: sharing checks (${checks} assertions)`)

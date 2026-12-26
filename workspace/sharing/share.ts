@@ -26,7 +26,7 @@ const PERSONAL_KEY = /e[-_]?mail|phone|mobile|full[-_]?name|first[-_]?name|last[
 const EXECUTABLE_KEY = /^(?:code|source[-_]?code|program|eval|handler|function|expression|javascript|js|exec|command|inner[-_]?html|href|src|formaction|srcdoc|action)$/i
 const SCRIPT_KEY = /^scripts?|scripts?$|inline[-_]?scripts?/i
 const HANDLER_KEY = /^on[a-z]+$/i
-const NON_HANDLER_ON = /^(?:only|once|onto|onion|online|onboarding)|^one$/i
+const NON_HANDLER_ON = /^(?:only|once|onto|onion|online|onboarding|onboard|onetime)|^one$/i
 const CAMEL_SAFE_ON = /^on[a-z]+[A-Z]/
 const MARKET_KEY = /^(candles?|klines?|trades?|ohlcv|orderbook|quotes?|ticks?|bars?|series|prices?|history|market.*|payload|points|bids|asks)$/i
 const WALLET_KEY = /wallet|address/i
@@ -52,7 +52,7 @@ const GIVEN_NAMES = new Set(('john jane alice bob robert michael sarah mary davi
 const FAMILY_NAMES = new Set(('doe smith jones johnson brown davis miller wilson moore taylor anderson thomas jackson white harris martin thompson garcia martinez robinson clark rodriguez lewis walker hall allen young hernandez king wright lopez hill scott green adams baker gonzalez nelson carter mitchell perez roberts turner phillips campbell parker evans edwards collins stewart sanchez morris rogers reed cook morgan bell murphy bailey rivera cooper richardson cox howard ward torres peterson gray ramirez watson brooks kelly sanders bennett wood barnes ross henderson coleman jenkins perry powell patterson hughes flores washington butler simmons foster gonzales bryant alexander russell griffin diaz hayes').split(' '))
 const NAMES = new Set([...GIVEN_NAMES, ...FAMILY_NAMES])
 const WALLET_VALUE_PATTERNS: readonly RegExp[] = [
-  /\b0[xX][a-fA-F0-9]{40}\b/, /\b[a-z][a-z02-9_-]{0,82}1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{6,120}\b/i,
+  /\b0[xX][a-fA-F0-9]{40}\b/, /(?<![A-Za-z0-9])[!-~]{1,83}1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{6,120}(?![A-Za-z0-9])/i,
   /\b[13][1-9A-HJ-NP-Za-km-z]{25,34}\b/, /\b[1-9A-HJ-NP-Za-km-z]{32,44}\b/, /\b[a-z0-9][a-z0-9-]{0,62}\.eth\b/i,
 ]
 const WIDGET_KEYS = new Set(['containerId', 'toolId', 'connectorId', 'dataType', 'instrument', 'settings', 'requiredModules'])
@@ -60,9 +60,11 @@ const MODULE_KEYS = new Set(['id', 'version']), CONTAINER_KEYS = new Set(['id', 
 const WORKSPACE_KEYS = new Set(['id', 'name', 'settings', 'screens']), SCREEN_KEYS = new Set(['id', 'layout', 'widgets'])
 const LAYOUT_KEYS = new Set(['containers', 'stackOrder'])
 const isEventHandlerKey = (key: string): boolean => HANDLER_KEY.test(key) && !NON_HANDLER_ON.test(key) && !CAMEL_SAFE_ON.test(key)
+// Raw HTML attribute names are ASCII case-insensitive, so mixed-case handlers (onmouseEnter=) must not use the camel safe-key exemption.
+const isEventAttributeName = (name: string): boolean => HANDLER_KEY.test(name) && !NON_HANDLER_ON.test(name)
 const hasEventAttribute = (value: string): boolean => {
   for (const match of value.matchAll(/\bon[A-Za-z]+\s*=/g)) {
-    if (isEventHandlerKey(match[0].replace(/\s*=$/, ''))) return true
+    if (isEventAttributeName(match[0].replace(/\s*=$/, ''))) return true
   }
   return false
 }
