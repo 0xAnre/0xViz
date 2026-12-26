@@ -1,4 +1,5 @@
 import type { AnalysisSettings } from '../../contracts/index.ts'
+import { DRAWING_LINE_STYLES, sanitizeDrawingLineStyle, type DrawingLineStyle } from './render.ts'
 
 /** Theme token palette offered by generic drawing setting controls. */
 export const DRAWING_COLOR_TOKENS = [
@@ -20,15 +21,16 @@ export interface DrawingSettingControl {
 }
 
 const TOOL_KEYS: Readonly<Record<string, readonly string[]>> = {
-  line: ['color', 'width', 'opacity'],
+  line: ['color', 'width', 'lineStyle', 'opacity'],
   rectangle: ['color', 'opacity'],
   'anchored-vwap': ['color', 'width', 'opacity', 'bandColor', 'bandOpacity', 'bandMultiplier', 'showBands'],
   'fixed-range-volume-profile': ['color', 'valueAreaColor', 'pocColor', 'levelColor', 'width', 'opacity', 'buckets', 'valueAreaPercent'],
 }
 const LABELS: Readonly<Record<string, string>> = {
-  color: 'Color', width: 'Width', opacity: 'Opacity', bandColor: 'Band color', bandOpacity: 'Band opacity', bandMultiplier: 'Band multiplier',
+  color: 'Color', width: 'Width', lineStyle: 'Line style', opacity: 'Opacity', bandColor: 'Band color', bandOpacity: 'Band opacity', bandMultiplier: 'Band multiplier',
   showBands: 'Show bands', valueAreaColor: 'Value area color', pocColor: 'POC color', levelColor: 'Level color', buckets: 'Buckets', valueAreaPercent: 'Value area %',
 }
+const LINE_STYLE_LABELS: Readonly<Record<DrawingLineStyle, string>> = { solid: 'Solid', dotted: 'Dotted' }
 const FINITE = (value: unknown, fallback: number): number => (typeof value === 'number' && Number.isFinite(value) ? value : fallback)
 const tokenLabel = (token: string): string => token.replace(/^var\(/, '').replace(/\)$/, '').replace(/^--/, '')
 
@@ -60,6 +62,9 @@ export function drawingSettingControls(toolId: string, settings: AnalysisSetting
     } else if (key === 'width') {
       const value = widthValue(raw)
       controls.push({ key, label, kind: 'select', value, options: selectOptions([1, 2, 3, 4], value) })
+    } else if (key === 'lineStyle') {
+      const value = sanitizeDrawingLineStyle(raw)
+      controls.push({ key, label, kind: 'select', value, options: DRAWING_LINE_STYLES.map((style) => ({ label: LINE_STYLE_LABELS[style], value: style })) })
     } else if (key === 'opacity') {
       const value = FINITE(raw, 1)
       controls.push({ key, label, kind: 'number', value, min: 0, max: 1, step: 0.05 })
