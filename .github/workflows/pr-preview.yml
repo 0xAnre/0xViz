@@ -1,0 +1,277 @@
+name: PR preview
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Open same-repository pull request number to publish a preview for
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: 0xviz-pr-preview-${{ github.event.pull_request.number || inputs.pr_number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  PREVIEW_REPO_NAME: 0xviz-previews
+  PREVIEW_URL_BASE: https://0xanre.github.io/0xviz-previews
+
+jobs:
+  prepare:
+    name: Resolve preview action
+    runs-on: ubuntu-latest
+    outputs:
+      action: ${{ steps.resolve.outputs.action }}
+      pr_number: ${{ steps.resolve.outputs.pr_number }}
+      head_sha: ${{ steps.resolve.outputs.head_sha }}
+    steps:
+      - name: Resolve pull request and action
+        id: resolve
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_ACTION: ${{ github.event.action }}
+          EVENT_PR_NUMBER: ${{ github.event.pull_request.number }}
+          EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EVENT_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          EVENT_MERGED: ${{ github.event.pull_request.merged }}
+          INPUT_PR_NUMBER: ${{ inputs.pr_number }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            PR_NUMBER="$INPUT_PR_NUMBER"
+            case "$PR_NUMBER" in
+              ''|*[!0-9]*) echo "::error::pr_number must be numeric"; exit 1 ;;
+            esac
+            PR_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}")
+            STATE=$(printf '%s' "$PR_JSON" | jq -r '.state')
+            HEAD_SHA=$(printf '%s' "$PR_JSON" | jq -r '.head.sha')
+            HEAD_REPO=$(printf '%s' "$PR_JSON" | jq -r '.head.repo.full_name')
+            if [ "$STATE" != "open" ]; then
+              echo "::error::PR #${PR_NUMBER} is not open"
+              exit 1
+            fi
+            if [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
+              echo "::error::PR #${PR_NUMBER} is from a fork; this preview workflow supports same-repository branches only"
+              exit 1
+            fi
+            ACTION=publish
+          else
+            PR_NUMBER="$EVENT_PR_NUMBER"
+            HEAD_SHA="$EVENT_HEAD_SHA"
+            if [ "$EVENT_ACTION" = "closed" ]; then
+              if [ "$EVENT_MERGED" = "true" ] && [ "$EVENT_HEAD_REPO" = "$GITHUB_REPOSITORY" ]; then
+                ACTION=cleanup
+              else
+                ACTION=skip
+              fi
+            elif [ "$EVENT_HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
+              ACTION=skip
+            else
+              ACTION=publish
+            fi
+          fi
+          if [ "$ACTION" != "skip" ]; then
+            case "$PR_NUMBER" in
+              ''|*[!0-9]*) echo "::error::Invalid pull request number"; exit 1 ;;
+            esac
+            if ! printf '%s' "$HEAD_SHA" | grep -Eq '^[0-9a-f]{40}$'; then
+              echo "::error::Invalid head SHA"
+              exit 1
+            fi
+          fi
+          echo "action=$ACTION" >> "$GITHUB_OUTPUT"
+          echo "pr_number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "head_sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+
+  preview:
+    name: Publish or retire preview
+    needs: prepare
+    if: needs.prepare.outputs.action != 'skip'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require preview repository token
+        env:
+          PREVIEW_REPO_TOKEN: ${{ secrets.PREVIEW_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$PREVIEW_REPO_TOKEN" ]; then
+            echo "::error::PREVIEW_REPO_TOKEN is not configured. Add a fine-grained token with Contents read/write for 0xAnre/0xviz-previews as an Actions secret in 0xViz/0xviz.github.io."
+            exit 1
+          fi
+
+      - name: Checkout source at exact head
+        if: needs.prepare.outputs.action == 'publish'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.head_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Node.js
+        if: needs.prepare.outputs.action == 'publish'
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        if: needs.prepare.outputs.action == 'publish'
+        run: npm ci
+
+      - name: Build isolated preview
+        if: needs.prepare.outputs.action == 'publish'
+        env:
+          PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
+          HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          BASE_PATH="/${PREVIEW_REPO_NAME}/pr-${PR_NUMBER}/${HEAD_SHA}/"
+          npm run build -- --base="$BASE_PATH"
+          test -f dist/index.html
+          grep -Fq "$BASE_PATH" dist/index.html
+
+      - name: Checkout preview repository
+        uses: actions/checkout@v7
+        with:
+          repository: 0xAnre/0xviz-previews
+          ref: main
+          token: ${{ secrets.PREVIEW_REPO_TOKEN }}
+          path: preview-site
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Update preview site
+        env:
+          ACTION: ${{ needs.prepare.outputs.action }}
+          PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
+          HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          PR_DIR="preview-site/pr-${PR_NUMBER}"
+          if [ "$ACTION" = "cleanup" ]; then
+            rm -rf "$PR_DIR"
+          else
+            rm -rf "$PR_DIR"
+            mkdir -p "$PR_DIR/${HEAD_SHA}"
+            cp -R dist/. "$PR_DIR/${HEAD_SHA}/"
+            {
+              printf '{\n'
+              printf '  "pr": %s,\n' "$PR_NUMBER"
+              printf '  "head_sha": "%s",\n' "$HEAD_SHA"
+              printf '  "stable_url": "%s/pr-%s/",\n' "$PREVIEW_URL_BASE" "$PR_NUMBER"
+              printf '  "artifact_path": "pr-%s/%s/",\n' "$PR_NUMBER" "$HEAD_SHA"
+              printf '  "run_url": "%s/%s/actions/runs/%s"\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+              printf '}\n'
+            } > "$PR_DIR/${HEAD_SHA}/preview-meta.json"
+            REDIRECT_URL="./${HEAD_SHA}/"
+            {
+              printf '<!doctype html>\n'
+              printf '<html lang="en">\n'
+              printf '<head>\n'
+              printf '  <meta charset="utf-8">\n'
+              printf '  <meta http-equiv="refresh" content="0; url=%s">\n' "$REDIRECT_URL"
+              printf '  <title>0xViz PR #%s preview</title>\n' "$PR_NUMBER"
+              printf '</head>\n'
+              printf '<body>\n'
+              printf '  <p><a href="%s">Open 0xViz preview for commit %s</a></p>\n' "$REDIRECT_URL" "${HEAD_SHA:0:7}"
+              printf '</body>\n'
+              printf '</html>\n'
+            } > "$PR_DIR/index.html"
+          fi
+          cd preview-site
+          git config user.name "0xviz-preview-bot"
+          git config user.email "0xviz-preview-bot@users.noreply.github.com"
+          git checkout -B main
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Preview site is already current"
+            exit 0
+          fi
+          git commit -m "Preview PR #${PR_NUMBER}: ${ACTION} ${HEAD_SHA:0:7}"
+          pushed=0
+          for attempt in 1 2 3 4 5; do
+            if git push origin HEAD:main; then
+              pushed=1
+              break
+            fi
+            echo "Preview push rejected; rebasing on origin/main (attempt ${attempt})"
+            git fetch origin main
+            git rebase origin/main
+          done
+          if [ "$pushed" -ne 1 ]; then
+            echo "::error::Could not update the preview repository after retries"
+            exit 1
+          fi
+
+      - name: Record preview status on PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTION: ${{ needs.prepare.outputs.action }}
+          PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
+          HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          PREVIEW_URL="${PREVIEW_URL_BASE}/pr-${PR_NUMBER}/"
+          if [ "$ACTION" = "publish" ]; then
+            PREVIEW_LINE="Preview: ${PREVIEW_URL}"
+          else
+            PREVIEW_LINE="Preview: N/A — preview retired after merge"
+          fi
+          BODY_FILE="${RUNNER_TEMP}/pr-body-${PR_NUMBER}.md"
+          gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json body --jq '.body // ""' > "$BODY_FILE"
+          python3 - "$BODY_FILE" "$PREVIEW_LINE" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1])
+          replacement = sys.argv[2]
+          text = path.read_text()
+          pattern = re.compile(r'^Preview:.*$', re.MULTILINE)
+          if pattern.search(text):
+              text = pattern.sub(lambda _match: replacement, text, count=1)
+          else:
+              text = text.rstrip() + '\n\n' + replacement + '\n'
+          path.write_text(text)
+          PY
+          jq -n --rawfile body "$BODY_FILE" '{body:$body}' | \
+            gh api --method PATCH "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --input - >/dev/null
+          COMMENT_FILE="${RUNNER_TEMP}/preview-comment-${PR_NUMBER}.md"
+          if [ "$ACTION" = "publish" ]; then
+            {
+              printf '%s\n' '<!-- 0xviz-preview -->'
+              printf '### 0xViz PR preview\n\n'
+              printf 'Preview: %s\n\n' "$PREVIEW_URL"
+              printf -- '- **Head:** `%s`\n' "$HEAD_SHA"
+              printf -- '- **Artifact:** %s%s/\n' "$PREVIEW_URL" "$HEAD_SHA"
+              printf -- '- **Workflow run:** %s\n' "$RUN_URL"
+              printf -- '- **Isolation:** separate public preview site; production is untouched.\n'
+              printf -- '- **Retention/cleanup:** retained until this PR is merged; confirmed merge removes only `pr-%s/`.\n' "$PR_NUMBER"
+            } > "$COMMENT_FILE"
+          else
+            {
+              printf '%s\n' '<!-- 0xviz-preview -->'
+              printf '### 0xViz PR preview — retired\n\n'
+              printf 'Preview for PR #%s at head `%s` was removed after confirmed merge. Only `pr-%s/` was removed; production was not touched.\n\n' "$PR_NUMBER" "$HEAD_SHA" "$PR_NUMBER"
+              printf -- '- **Cleanup run:** %s\n' "$RUN_URL"
+            } > "$COMMENT_FILE"
+          fi
+          COMMENT_ID=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+            --jq '.[] | select(.body | contains("<!-- 0xviz-preview -->")) | .id' | head -n 1)
+          if [ -n "$COMMENT_ID" ]; then
+            jq -n --rawfile body "$COMMENT_FILE" '{body:$body}' | \
+              gh api --method PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${COMMENT_ID}" --input - >/dev/null
+          else
+            jq -n --rawfile body "$COMMENT_FILE" '{body:$body}' | \
+              gh api --method POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" --input - >/dev/null
+          fi

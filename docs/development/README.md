@@ -60,5 +60,9 @@ for affected areas (`npm run test:connector`, `npm run test:visualizations`,
 `npm run typecheck:connector`). For documentation-only changes, run `git diff --check` and verify
 that links and anchors resolve. Report exact commands and results rather than claiming unrun checks.
 
+Browser-visible pull requests use the isolated hosted preview published by
+[`pr-preview.yml`](../../.github/workflows/pr-preview.yml). See [Pull request previews](previews/README.md)
+for the preview URL, evidence, retention and cleanup policy.
+
 Contribution rules, including read-only exchange access, dependency decisions and keeping secrets
 and machine-specific paths out of the repository, are in [CONTRIBUTING.md](../../CONTRIBUTING.md).
