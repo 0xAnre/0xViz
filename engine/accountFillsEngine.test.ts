@@ -1,5 +1,6 @@
 /** Deterministic Shared Account Fills engine checks with an in-memory fake connector; run with `node engine/accountFillsEngine.test.ts`. */
 import type { AccountFill, AccountFillsCapability, AccountFillsConnector, AccountFillsListener, AccountFillsSubscription, DataCapability, ModuleIdentity, TradesListener, TradesSubscription } from '../contracts/index.ts'
+import { AccountFillsHistoryUnavailableError } from '../contracts/accountFills.ts'
 import { createAccountFillsEngine, type AccountFillsStreamRequest } from './accountFillsEngine.ts'
 let checks = 0
 function check(condition: unknown, message: string): asserts condition { if (!condition) throw new Error(`FAIL: ${message}`); checks += 1 }
@@ -9,6 +10,8 @@ const ADDRESS = '0x000000000000000000000000000000000000dEaD', ADDRESS_B = '0x111
 class FakeConnector implements AccountFillsConnector {
   readonly identity: ModuleIdentity; readonly availableData: readonly DataCapability[] = []; readonly accountFillsAvailableData: readonly AccountFillsCapability[]
   readonly subscriptions: Array<{ instrument: string; address: string; listener: AccountFillsListener; unsubscribes: number }> = []; failNext = false
+  readonly historyCalls: Array<{ instrument: string; address: string; startTime: number; endTime: number }> = []; historyImpl?: (instrument: string, address: string, range: { startTime: number; endTime: number }) => Promise<readonly AccountFill[]>
+  fetchAccountFillsHistory(instrument: string, address: string, range: { startTime: number; endTime: number }): Promise<readonly AccountFill[]> { this.historyCalls.push({ instrument, address, ...range }); return this.historyImpl ? this.historyImpl(instrument, address, range) : Promise.reject(new Error('history not stubbed')) }
   constructor(id: string, instruments: readonly string[] = ['BTC']) { this.identity = { id, displayName: id, version: '1.0.0', author: 'test' }; this.accountFillsAvailableData = [{ dataType: 'accountFills', instruments }] }
   subscribeTrades(_instrument: string, _listener: TradesListener): TradesSubscription { return { unsubscribe() {} } }
   subscribeAccountFills(instrument: string, address: string, listener: AccountFillsListener): AccountFillsSubscription { if (this.failNext) { this.failNext = false; throw new Error('subscribe failed') }; const record = { instrument, address, listener, unsubscribes: 0 }; this.subscriptions.push(record); return { unsubscribe: () => { record.unsubscribes += 1 } } }
@@ -54,5 +57,27 @@ const BTC: AccountFillsStreamRequest = { connectorId: 'fake-a', dataType: 'accou
   let duplicate = ''; try { createAccountFillsEngine([new FakeConnector('dup'), new FakeConnector('dup')]) } catch (error) { duplicate = messageOf(error) }; equal(duplicate, 'Duplicate connector ID "dup" for Account Fills engine.', 'duplicate connector IDs are rejected')
   connector.failNext = true; const failed = makeConsumer(), before = connector.subscriptions.length, failedSub = engine.subscribeAccountFills(BTC, failed.listener); equal(messageOf(failed.errors[0]), 'subscribe failed', 'failed upstream start notifies the attached consumer'); failedSub.unsubscribe()
   const retry = makeConsumer(), retrySub = engine.subscribeAccountFills(BTC, retry.listener); equal(connector.subscriptions.length, before + 1, 'failed stream leaves no dead stream; next request starts a fresh upstream'); connector.emit(before, fill(T0, 'hyperliquid', { side: 'sell' })); equal(retry.fills.length, 1, 'replacement stream delivers account fills'); retrySub.unsubscribe(); equal(connector.subscriptions[before].unsubscribes, 1, 'replacement stream releases its upstream once')
+}
+{
+  const connector = new FakeConnector('fake-a'), engine = createAccountFillsEngine([connector]), history: AccountFill[] = [fill(T0 + 10)], request = { connectorId: 'fake-a', instrument: 'BTC', address: ` ${ADDRESS} `, startTime: T0, endTime: T0 + 1000 }
+  const reject = async (target: ReturnType<typeof createAccountFillsEngine>, body: unknown): Promise<unknown> => { try { await target.fetchAccountFillsHistory(body as never); return 'resolved' } catch (error) { return error } }
+  connector.historyImpl = async () => history
+  const result = await engine.fetchAccountFillsHistory(request)
+  check(result === history, 'historical retrieval returns connector fills unchanged')
+  equal(JSON.stringify(connector.historyCalls), JSON.stringify([{ instrument: 'BTC', address: ADDRESS, startTime: T0, endTime: T0 + 1000 }]), 'history trims the public address and passes the validated finite range')
+  equal(messageOf(await reject(engine, { ...request, connectorId: 'missing' })), 'Unknown connector "missing".', 'history rejects unknown connectors before any network call')
+  const noCapability = createAccountFillsEngine([new FakeConnector('fake-b', [])])
+  equal(messageOf(await reject(noCapability, { ...request, connectorId: 'fake-b' })), 'Connector "fake-b" does not supply accountFills history for BTC.', 'history rejects connectors without Account Fills capability')
+  const liveOnly = new FakeConnector('fake-a'); Object.defineProperty(liveOnly, 'fetchAccountFillsHistory', { value: undefined })
+  const unsupported = await reject(createAccountFillsEngine([liveOnly]), request)
+  check(unsupported instanceof AccountFillsHistoryUnavailableError && messageOf(unsupported) === 'Connector "fake-a" does not supply accountFills history for BTC.', 'history reports live-only connectors as unavailable rather than failing the stream')
+  equal(messageOf(await reject(engine, { ...request, address: `0x${'1'.repeat(64)}` })), 'Account Fills history requires a read-only public wallet address.', 'history validates the read-only public wallet address before upstream access')
+  equal(messageOf(await reject(engine, { ...request, endTime: request.startTime })), 'Account Fills history requires a finite time range.', 'history rejects reversed ranges before upstream access')
+  equal(messageOf(await reject(engine, { ...request, endTime: Infinity })), 'Account Fills history requires a finite time range.', 'history rejects non-finite ranges before upstream access')
+  connector.historyImpl = () => Promise.reject(new Error('history down'))
+  equal(messageOf(await reject(engine, request)), 'history down', 'connector history failures propagate unchanged')
+  connector.historyImpl = async () => null as never
+  equal(messageOf(await reject(engine, request)), 'Connector "fake-a" returned invalid Account Fills history.', 'non-array connector history responses are rejected')
+  equal(connector.historyCalls.length, 3, 'rejected validation requests never reach the connector')
 }
 console.log(`PASS: account fills engine checks (${checks} assertions)`)

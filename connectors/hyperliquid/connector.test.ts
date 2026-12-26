@@ -245,10 +245,33 @@ async function hyperliquidOrderBookEngineSharingCheck(): Promise<void> {
   firstSub.unsubscribe(); firstSub.unsubscribe(); await tick(); equal(`${fake.unwatchCalls.length}/${fake.closeCalls}`, '0/0', 'releasing one Order Book engine consumer keeps the shared upstream active')
   secondSub.unsubscribe(); secondSub.unsubscribe(); await tick(); equal(`${fake.unwatchCalls.length}/${fake.closeCalls}`, '1/1', 'releasing the last Order Book engine consumer releases the upstream once')
 }
+async function accountFillsHistoryCheck(): Promise<void> {
+  const reject = async (run: () => Promise<unknown>): Promise<string> => { try { await run(); return 'resolved' } catch (error) { return messageOf(error) } }
+  const start = T0, end = T0 + 5000, offline = createHyperliquidConnector({ createExchange: () => { throw new Error('unexpected network') } })
+  equal(await reject(() => offline.fetchAccountFillsHistory!('ETH', ADDRESS, { startTime: start, endTime: end })), 'Unsupported instrument "ETH" for hyperliquid.', 'Hyperliquid history rejects undeclared instruments before network access')
+  equal(await reject(() => offline.fetchAccountFillsHistory!('BTC', `0x${'1'.repeat(64)}`, { startTime: start, endTime: end })), 'Invalid public wallet address for hyperliquid; read-only public addresses only.', 'Hyperliquid history rejects private keys and malformed addresses before network access')
+  equal(await reject(() => offline.fetchAccountFillsHistory!('BTC', ADDRESS, { startTime: end, endTime: end })), 'Invalid Account Fills history range for hyperliquid.', 'Hyperliquid history rejects reversed or empty ranges before network access')
+  const calls: unknown[][] = [], page1 = Array.from({ length: 2000 }, (_, index) => ({ ...rawTrade, id: `h${index}`, timestamp: start + 100 + index, side: index % 2 === 0 ? 'buy' : 'sell' }))
+  const pages: readonly (readonly unknown[])[] = [page1, [{ ...rawTrade, id: 'h0', timestamp: start + 100 }, { ...rawTrade, id: 'new', timestamp: start + 3000, side: 'sell' }, { ...rawTrade, id: 'late', timestamp: end }, { ...rawTrade, id: 'early', timestamp: start - 1 }, { ...rawTrade, id: 'other', timestamp: start + 500, address: `0x${'1'.repeat(40)}` }]]
+  let closed = 0
+  const client: HyperliquidAccountFillsExchange = { watchMyTrades: () => Promise.resolve([]), fetchMyTrades: (symbol, since, limit, params) => { calls.push([symbol, since, limit, params]); return Promise.resolve(pages[calls.length - 1] ?? []) }, close: () => { closed += 1; return Promise.resolve() } }
+  const connector = createHyperliquidConnector({ createExchange: (address) => { equal(address, ADDRESS, 'Hyperliquid history forwards the trimmed public address to the lazy CCXT client'); return Promise.resolve(client) } })
+  const fills = await connector.fetchAccountFillsHistory!('BTC', ` ${ADDRESS} `, { startTime: start, endTime: end })
+  same(calls, [[CCXT_SYMBOL, start, 2000, { until: end }], [CCXT_SYMBOL, start + 2099, 2000, { until: end }]], 'Hyperliquid history pages userFillsByTime forward from the newest fill within the half-open range')
+  same([fills.length, fills[0], fills[fills.length - 1]], [2001, expected('hyperliquid', { tradeId: 'h0', timestamp: start + 100, side: 'buy' }), expected('hyperliquid', { tradeId: 'new', timestamp: start + 3000, side: 'sell' })], 'Hyperliquid history normalises, sorts, dedupes and drops out-of-range or other-address fills')
+  equal(closed, 1, 'Hyperliquid history closes the lazy client exactly once')
+  const noFetch: HyperliquidAccountFillsExchange = { watchMyTrades: () => Promise.resolve([]) }
+  equal(await reject(() => createHyperliquidConnector({ createExchange: () => Promise.resolve(noFetch) }).fetchAccountFillsHistory!('BTC', ADDRESS, { startTime: start, endTime: end })), 'CCXT fetchMyTrades is unavailable for hyperliquid.', 'Hyperliquid history reports a missing CCXT fetchMyTrades surface')
+  const badResponse: HyperliquidAccountFillsExchange = { watchMyTrades: () => Promise.resolve([]), fetchMyTrades: async () => null as never }
+  equal(await reject(() => createHyperliquidConnector({ createExchange: () => Promise.resolve(badResponse) }).fetchAccountFillsHistory!('BTC', ADDRESS, { startTime: start, endTime: end })), 'CCXT fetchMyTrades returned a non-array response.', 'Hyperliquid history rejects non-array CCXT responses')
+  const failing: HyperliquidAccountFillsExchange = { watchMyTrades: () => Promise.resolve([]), fetchMyTrades: () => Promise.reject(new Error('hyperliquid history down')) }
+  equal(await reject(() => createHyperliquidConnector({ createExchange: () => Promise.resolve(failing) }).fetchAccountFillsHistory!('BTC', ADDRESS, { startTime: start, endTime: end })), 'hyperliquid history down', 'Hyperliquid history propagates upstream failures')
+}
 await metadataAndNormalisationCheck(); await streamCheck(); await reconnectAndListenerCheck()
 const accountFillsChecks = checks
 await hyperliquidMarketMetadataCheck(); await hyperliquidMarketNormalisationCheck(); await hyperliquidCandleHistoryCheck(); await hyperliquidCandleOlderPageCheck()
 await hyperliquidTradeStreamCheck(); await hyperliquidCandleStreamCheck(); await hyperliquidOrderBookStreamCheck(); await hyperliquidTeardownCheck()
 await hyperliquidTradeReconnectCheck(); await hyperliquidCandleReconnectCheck(); await hyperliquidOrderBookReconnectCheck(); await hyperliquidOrderBookUnavailableCheck()
 await hyperliquidTradesEngineSharingCheck(); await hyperliquidCandlesEngineSharingCheck(); await hyperliquidOrderBookEngineSharingCheck()
+await accountFillsHistoryCheck()
 console.log(`PASS: hyperliquid connector checks (${checks} assertions; ${accountFillsChecks} Account Fills assertions preserved)`)
