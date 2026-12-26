@@ -1,7 +1,7 @@
 # 0xViz GitHub Pages Readiness — `https://0xviz.github.io`
 
-**Snapshot:** `2026-12-26`, candidate `27f4edf02e7efd17196d8f6dfb8cea93a6c8d710` on `main`; PR #140 branch
-refreshed by merging `origin/main` (merge commit `d9a2e48b5827028555b87a514882f17a05a43a1a`) and updating these
+**Snapshot:** `2026-12-26`, candidate `71d950e4e227ce1439205f22ea4829681c612270` on `main`; PR #140 branch
+refreshed by merging `origin/main` (merge commit `12ff6b82bd0496810e41255d61f7666df6dfc7ef`) and updating these
 readiness documents. The approved minimum license/notice fixes are applied at the PR #140 head. This document
 records readiness only. **No repository transfer or rename, organization change, Pages enablement, workflow
 dispatch, live deployment, release/tag publication or credential handling has been performed.** See
@@ -39,21 +39,22 @@ Checked read-only via GitHub API while refreshing these docs:
 ## Build artifact and static hosting behavior
 
 - Build command: `npm ci` then `npm run build` (`tsc --noEmit && vite build`), writing static HTML, JS, CSS and font
-  assets to `dist/` (1.9 MB at the refreshed head; `dist/` is Git-ignored and not committed). The build needs no
+  assets to `dist/` (2.1 MB at the refreshed head; `dist/` is Git-ignored and not committed). The build needs no
   backend, server runtime, environment variable, secret or extra dependency. The prepared workflow uploads
   `dist/` as the Pages artifact.
-- Refreshed build-log observations at this head: `dist/index.html`, root `LICENSE` and `THIRD_PARTY_NOTICES.md`,
-  hashed CSS (41.40 kB raw / 8.47 kB gzip) and JS entry (565.91 kB raw / 168.35 kB gzip), separate lazy
-  `lightweight-charts.production-*.js` (195.53 kB / 62.82 kB gzip) and `binanceusdm-*.js` (852.57 kB / 175.44 kB
-  gzip), a `browser-*.js` chunk (4.09 kB / 2.13 kB gzip) and seven Inter font files. Only existing non-failing
-  build warnings remain: Vite externalized `crypto` for CCXT and a >500 kB chunk-size notice for the lazy CCXT
-  chunk.
+- Refreshed build-log observations at this head (`npm run build`, 299 ms): `dist/index.html` (0.45 kB / 0.29 kB
+  gzip), root `LICENSE` and `THIRD_PARTY_NOTICES.md`, hashed CSS (41.53 kB raw / 8.49 kB gzip) and JS entry
+  (623.86 kB raw / 183.64 kB gzip), separate lazy `lightweight-charts.production-*.js` (195.53 kB / 62.82 kB
+  gzip), `binanceusdm-*.js` (551.42 kB / 94.68 kB gzip), `Cache-*.js` (301.90 kB / 82.33 kB gzip),
+  `hyperliquid-*.js` (106.04 kB / 25.01 kB gzip), `lighter-*.js` (75.41 kB / 17.32 kB gzip), a `browser-*.js`
+  chunk (4.09 kB / 2.13 kB gzip) and seven Inter font files. Only existing non-failing build warnings remain: Vite
+  externalized `crypto` for CCXT and a >500 kB chunk-size notice for the lazy CCXT chunk.
 - Emitted notice files: the minimal `vite.config.ts` plugin `emit-license-notices` emits `LICENSE` (901 B) and
   `THIRD_PARTY_NOTICES.md` (36,458 B) into `dist/` as static assets. `cmp LICENSE dist/LICENSE` and
   `cmp THIRD_PARTY_NOTICES.md dist/THIRD_PARTY_NOTICES.md` both exit 0, so the Pages artifact carries the MIT-0
   license and the complete third-party notices without any workflow change. Production static preview verified
-  `/`, `/LICENSE`, `/THIRD_PARTY_NOTICES.md` and built assets served byte-identically, with port 4187 closed after
-  the check.
+  `/`, `/LICENSE`, `/THIRD_PARTY_NOTICES.md`, `assets/index-*.js` and `assets/index-*.css` served byte-identically
+  (HTTP 200), with port 4189 closed after the check.
 - Base path: `vite.config.ts` sets no `base`, so Vite uses root `/`, matching the organization Pages site at
   `https://0xviz.github.io`. No Vite change is needed for this target.
 - HTTPS/no custom DNS: `https://0xviz.github.io` is the GitHub Pages `github.io` host. No custom domain, `CNAME`
@@ -89,16 +90,21 @@ by itself. Static assertions against the workflow at this refresh passed:
 MDV (Market Data Vault) is an **optional personal/independent service**, not hosted or bundled by GitHub Pages. Its
 connector for archived BTCUSDT order-book snapshots defaults to `http://127.0.0.1:8000`, is read-only and keyless,
 and would require an HTTPS endpoint with CORS allowed for `https://0xviz.github.io` (plus runtime origin
-configuration) because browsers block insecure `http://` requests from an HTTPS page as mixed content. Connector
-runtime selection is pending `#129`; MDV browser runtime is excluded until external CORS/range approval (INT-7), was
-disabled in the KPI Card connector menu at the earlier candidate and is not live-verified. Other connectors fetch
+configuration) because browsers block insecure `http://` requests from an HTTPS page as mixed content. The
+remaining `#129` minimal first-release patch and its MVP scope exception keep MDV browser runtime excluded until
+external CORS/range approval (INT-7), and the capability matrix/disclosures defer it; MDV was disabled in the KPI
+Card connector menu at the earlier candidate and is not live-verified. Other connectors fetch
 public exchange/provider APIs directly from the browser, subject to provider availability, rate limits, CORS and
 geographic restrictions.
 
 Live-liquidation availability on the published site is also subject to the recorded Binance forceOrder / CCXT
 4.5.99 `baseValue`/`quoteValue` compatibility limitation(s) in the [release notes](release-notes.md) and
 [release readiness checklist](release-readiness-checklist.md); this is a recorded post-release connector
-follow-up and does not delay release.
+follow-up and does not delay release. At candidate `71d950e` the Liquidations Table Tool remains single-Binance
+and its registry-derived Connector selector lists Lighter enabled, which the Tester observed on PR #144 (base
+`71d950e`, untouched table files) surfaces `Unknown connector "lighter".`; the approved `#129` minimal first-release
+patch disables Lighter so only working Binance is offered. Lighter CVD/OBI indicator-level selection and Lighter
+Liquidations Table multi-connector runtime are deferred post-release under the approved MVP scope exception.
 
 ## License and notices on the published site
 
