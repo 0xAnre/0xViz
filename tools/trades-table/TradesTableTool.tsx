@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import type { Tool, ToolViewProps } from '../../contracts/index.ts'
 import { moduleRegistry } from '../../app/modules.ts'
+import { useWidgetRuntime, type WidgetRuntimePatch } from '../../container/widgetRuntime.ts'
+import type { WidgetConfig } from '../../workspace/core/model.ts'
 import { TradesTable } from '../../ui/trades-table/TradesTable.tsx'
 import { tradesEngine } from '../kpi-card/KpiCardTool.tsx'
 import {
@@ -10,24 +12,84 @@ import {
   tradesTableRequestKey, tradesTableSelectionRequest, tradesTableValueOptions, type TradesTableOption, type TradesTableSelection,
   type TradesTableSelectionField, type TradesTableState, type TradesTableStatus,
 } from './tradesTableModel.ts'
-interface TradesTableWidgetState { readonly selection: TradesTableSelection }
+export interface TradesTableWidgetState { readonly selection: TradesTableSelection }
 const EMPTY_WIDGET_STATE: TradesTableWidgetState = Object.freeze({ selection: EMPTY_TRADES_TABLE_SELECTION })
 const widgetStates = new Map<string, TradesTableWidgetState>()
 const widgetListeners = new Map<string, Set<() => void>>()
+const instanceSeeds = new Map<string, string>()
+const instanceRefs = new Map<string, number>()
+const tradesSeedKey = (widget: WidgetConfig | undefined): string => JSON.stringify(widget ? [widget.toolId, widget.connectorId ?? null, widget.instrument ?? null, widget.dataType ?? null, widget.settings.value ?? null] : null)
 function writeWidgetState(instanceId: string, state: TradesTableWidgetState): void {
   widgetStates.set(instanceId, state)
   for (const listener of widgetListeners.get(instanceId) ?? []) listener()
 }
+const tradesTableOptionEnabled = (options: readonly TradesTableOption[], value: string): boolean => options.some((option) => option.value === value && !option.disabled)
+/** Restores a persisted Trades Table WidgetConfig once through existing menu/option compatibility validation; invalid state falls back to empty. */
+export function hydrateTradesTableWidgetState(widget: WidgetConfig | undefined): TradesTableWidgetState {
+  if (!widget || widget.toolId !== TRADES_TABLE_ID) return EMPTY_WIDGET_STATE
+  let selection = EMPTY_TRADES_TABLE_SELECTION
+  const { connectorId, instrument, dataType } = widget
+  if (connectorId && tradesTableOptionEnabled(tradesTableConnectorOptions(moduleRegistry), connectorId)) {
+    selection = applyTradesTableSelection(selection, 'connectorId', connectorId)
+    if (instrument && tradesTableOptionEnabled(tradesTableInstrumentOptions(moduleRegistry, connectorId), instrument)) {
+      selection = applyTradesTableSelection(selection, 'instrument', instrument)
+      if (dataType && tradesTableOptionEnabled(tradesTableDataTypeOptions(moduleRegistry, connectorId, instrument), dataType)) {
+        selection = applyTradesTableSelection(selection, 'dataType', dataType)
+        const value = widget.settings.value
+        if (typeof value === 'string' && tradesTableOptionEnabled(tradesTableValueOptions(tradesTableMenuAvailability(selection)), value)) selection = applyTradesTableSelection(selection, 'value', value)
+      }
+    }
+  }
+  return { selection }
+}
+/** Persisted runtime patch for user Trades Table changes; cleared optional selections emit explicit null deletions so canonical WidgetConfig storage omits them. */
+export function tradesTableWidgetRuntimePatch(state: TradesTableWidgetState): WidgetRuntimePatch {
+  const { selection } = state
+  return {
+    connectorId: selection.connectorId || null,
+    instrument: selection.instrument || null,
+    dataType: selection.dataType || null,
+    settings: { value: selection.value },
+  }
+}
+/** Hydrates a logical Trades Table instance when it has no state or its persisted seed changed (new mount, remount or imported config). */
+export function ensureTradesTableWidgetState(instanceId: string, widget: WidgetConfig | undefined): void {
+  const seed = tradesSeedKey(widget)
+  if (instanceSeeds.get(instanceId) === seed) return
+  instanceSeeds.set(instanceId, seed)
+  widgetStates.set(instanceId, hydrateTradesTableWidgetState(widget))
+}
+export function retainTradesTableWidgetInstance(instanceId: string): void {
+  instanceRefs.set(instanceId, (instanceRefs.get(instanceId) ?? 0) + 1)
+}
+/** Releases one mounted consumer (Header or Body); the final release clears cached state and seed so same-ID remounts rehydrate. */
+export function releaseTradesTableWidgetInstance(instanceId: string): void {
+  const remaining = (instanceRefs.get(instanceId) ?? 1) - 1
+  if (remaining > 0) { instanceRefs.set(instanceId, remaining); return }
+  instanceRefs.delete(instanceId); widgetStates.delete(instanceId); instanceSeeds.delete(instanceId)
+}
+export function updateTradesTableWidgetState(instanceId: string, change: (current: TradesTableWidgetState) => TradesTableWidgetState): TradesTableWidgetState {
+  const next = change(widgetStates.get(instanceId) ?? EMPTY_WIDGET_STATE)
+  writeWidgetState(instanceId, next)
+  return next
+}
 function useTradesTableWidgetState(instanceId: string) {
+  const { widget, update: persistWidget } = useWidgetRuntime()
+  ensureTradesTableWidgetState(instanceId, widget)
   const subscribe = useCallback((listener: () => void) => {
     const listeners = widgetListeners.get(instanceId) ?? new Set<() => void>()
     listeners.add(listener); widgetListeners.set(instanceId, listeners)
     return () => { listeners.delete(listener); if (listeners.size === 0) widgetListeners.delete(instanceId) }
   }, [instanceId])
-  const state = useSyncExternalStore(subscribe, () => widgetStates.get(instanceId) ?? EMPTY_WIDGET_STATE, () => EMPTY_WIDGET_STATE)
-  const update = useCallback((change: (current: TradesTableWidgetState) => TradesTableWidgetState) => {
-    writeWidgetState(instanceId, change(widgetStates.get(instanceId) ?? EMPTY_WIDGET_STATE))
+  useEffect(() => {
+    retainTradesTableWidgetInstance(instanceId)
+    ensureTradesTableWidgetState(instanceId, widget)
+    return () => releaseTradesTableWidgetInstance(instanceId)
   }, [instanceId])
+  const state = useSyncExternalStore(subscribe, () => widgetStates.get(instanceId) ?? EMPTY_WIDGET_STATE, () => widgetStates.get(instanceId) ?? EMPTY_WIDGET_STATE)
+  const update = useCallback((change: (current: TradesTableWidgetState) => TradesTableWidgetState) => {
+    persistWidget(tradesTableWidgetRuntimePatch(updateTradesTableWidgetState(instanceId, change)))
+  }, [instanceId, persistWidget])
   return [state, update] as const
 }
 const MENU_CLASS = 'h-5 max-w-[8.5rem] min-w-0 rounded-sm border border-border bg-popover px-1 text-[0.65rem] text-popover-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-40'

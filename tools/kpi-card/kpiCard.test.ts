@@ -1,6 +1,9 @@
 /** Deterministic KPI Card checks (selection flow, compatibility, formatting, variants, states, metadata, import policy). */
 // @ts-ignore project test harness lacks @types/node declarations
 import { readFileSync } from 'node:fs'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { createServer } from 'vite'
 import type { ConnectorMetadata } from '../../contracts/index.ts'
 import { MODULE_METADATA, moduleRegistry } from '../../app/modules.ts'
 import { createModuleRegistry } from '../../app/registry.ts'
@@ -136,4 +139,68 @@ check(canvasSource.includes('HOSTED_TOOLS') && canvasSource.includes('data-widge
 const modulesSource = readFileSync(new URL('../../app/modules.ts', import.meta.url), 'utf8')
 check(modulesSource.includes("id: 'kpi-card'") && !modulesSource.includes('KpiCardTool'), 'static registry metadata loads no KPI Card implementation')
 
+const server = await createServer({ server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom', logLevel: 'error' })
+try {
+  const { hydrateKpiWidgetState, kpiWidgetRuntimePatch, ensureKpiWidgetState, retainKpiWidgetInstance, releaseKpiWidgetInstance, updateKpiWidgetState } = await server.ssrLoadModule('/tools/kpi-card/KpiCardTool.tsx')
+  const { applyWidgetRuntimePatch } = await server.ssrLoadModule('/container/widgetRuntime.ts')
+  const { Container } = await server.ssrLoadModule('/container/Container.tsx')
+  const { BTC_PRICE_CARD_PRESET } = await server.ssrLoadModule('/workspace/presets/model.ts')
+  const presetWidget = BTC_PRICE_CARD_PRESET.widget, emptyState = { selection: EMPTY_KPI_CARD_SELECTION, variant: DEFAULT_SPARKLINE_VARIANT }
+  const presetState = hydrateKpiWidgetState(presetWidget)
+  same(presetState, { selection: { connectorId: 'binance-usdm', instrument: 'BTCUSDT', dataType: 'trades', value: LAST_PRICE_VALUE }, variant: 'line' }, 'BTC Price Card preset restores KPI selection, Last Price value and Line Sparkline variant')
+  same(kpiSelectionRequest(presetState.selection), { connectorId: 'binance-usdm', dataType: 'trades', instrument: 'BTCUSDT' }, 'restored KPI preset auto-loads its shared Trades series request')
+  same(hydrateKpiWidgetState(undefined), emptyState, 'manual KPI Card without a WidgetConfig stays empty with the default Line variant')
+  same(hydrateKpiWidgetState({ ...presetWidget, toolId: 'trades-table' }), emptyState, 'mismatched Tool WidgetConfig falls back to empty KPI state')
+  same(hydrateKpiWidgetState({ ...presetWidget, connectorId: 'marketlens' }), emptyState, 'incompatible preset Connector falls back to empty KPI state')
+  same(hydrateKpiWidgetState({ ...presetWidget, instrument: 'ETHUSDT' }), { selection: { connectorId: 'binance-usdm', instrument: '', dataType: '', value: '' }, variant: 'line' }, 'unsupported preset Instrument stops hydration at the Connector')
+  same(hydrateKpiWidgetState({ ...presetWidget, dataType: 'candles' }), { selection: { connectorId: 'binance-usdm', instrument: 'BTCUSDT', dataType: '', value: '' }, variant: 'line' }, 'unsupported preset Data type stops before Value')
+  same(hydrateKpiWidgetState({ ...presetWidget, settings: { value: 'bogus', sparklineVariant: 'pie' } }), { selection: { connectorId: 'binance-usdm', instrument: 'BTCUSDT', dataType: 'trades', value: '' }, variant: 'line' }, 'invalid preset Value and variant fall back safely')
+  same(hydrateKpiWidgetState({ ...presetWidget, settings: { value: LAST_PRICE_VALUE, sparklineVariant: 'area' } }).variant, 'area', 'valid persisted Sparkline variant restores through parseSparklineVariant')
+  const changed = { selection: { connectorId: 'hyperliquid', instrument: 'BTCUSDT', dataType: 'trades', value: LAST_PRICE_VALUE }, variant: 'bar' }
+  const patch = kpiWidgetRuntimePatch(changed)
+  same(patch, { connectorId: 'hyperliquid', instrument: 'BTCUSDT', dataType: 'trades', settings: { value: LAST_PRICE_VALUE, sparklineVariant: 'bar' } }, 'KPI user changes serialize to a selection and settings patch')
+  const seeded = { ...presetWidget, settings: { ...presetWidget.settings, keep: true } }
+  const persisted = applyWidgetRuntimePatch(seeded, patch)
+  check(persisted && persisted.connectorId === 'hyperliquid' && persisted.instrument === 'BTCUSDT' && persisted.dataType === 'trades' && persisted.settings.value === LAST_PRICE_VALUE && persisted.settings.sparklineVariant === 'bar' && persisted.settings.keep === true && persisted.requiredModules.length === 2, 'runtime patch persists KPI changes and preserves unrelated settings and modules')
+  same(hydrateKpiWidgetState(persisted), changed, 'reload hydration restores persisted KPI changes')
+  same(kpiWidgetRuntimePatch({ selection: { connectorId: 'binance-usdm', instrument: '', dataType: '', value: '' }, variant: 'line' }), { connectorId: 'binance-usdm', instrument: null, dataType: null, settings: { value: '', sparklineVariant: 'line' } }, 'partial KPI selection emits explicit null deletions so canonical WidgetConfig storage stays valid')
+  const remountId = 'ds3-kpi-remount', remountPreset = { ...presetWidget, containerId: remountId }, remountWidget = { ...remountPreset, connectorId: 'hyperliquid', settings: { value: LAST_PRICE_VALUE, sparklineVariant: 'bar' } }
+  const currentRemount = () => updateKpiWidgetState(remountId, (current) => current)
+  ensureKpiWidgetState(remountId, remountPreset)
+  updateKpiWidgetState(remountId, (current) => ({ ...current, selection: { connectorId: 'binance-usdm', instrument: 'BTCUSDT', dataType: 'trades', value: '' }, variant: 'area' }))
+  ensureKpiWidgetState(remountId, remountWidget)
+  same(currentRemount(), hydrateKpiWidgetState(remountWidget), 'same-ID imported KPI WidgetConfig seed rehydrates over stale state')
+  releaseKpiWidgetInstance(remountId)
+  ensureKpiWidgetState(remountId, remountPreset)
+  same(currentRemount(), presetState, 'same-ID KPI teardown and remount hydrates the fresh preset seed')
+  retainKpiWidgetInstance(remountId); retainKpiWidgetInstance(remountId)
+  updateKpiWidgetState(remountId, (current) => ({ ...current, variant: 'bar' }))
+  releaseKpiWidgetInstance(remountId)
+  same(currentRemount().variant, 'bar', 'one KPI consumer unmount keeps shared Header/Body state')
+  releaseKpiWidgetInstance(remountId)
+  ensureKpiWidgetState(remountId, remountPreset)
+  same(currentRemount(), presetState, 'StrictMode-style final KPI teardown and remount rehydrates the seed')
+  const clearConnector = { selection: applyKpiSelection(presetState.selection, 'connectorId', ''), variant: 'area' }
+  const clearConnectorWidget = applyWidgetRuntimePatch(seeded, kpiWidgetRuntimePatch(clearConnector))
+  check(clearConnectorWidget && !('connectorId' in clearConnectorWidget) && !('instrument' in clearConnectorWidget) && !('dataType' in clearConnectorWidget) && clearConnectorWidget.settings.value === '' && clearConnectorWidget.settings.sparklineVariant === 'area' && clearConnectorWidget.settings.keep === true && clearConnectorWidget.requiredModules.length === 2, 'clearing KPI Connector deletes stale optional fields and keeps unrelated settings and modules')
+  same(hydrateKpiWidgetState(clearConnectorWidget), clearConnector, 'cleared KPI Connector reloads exactly')
+  const clearInstrument = { selection: applyKpiSelection(presetState.selection, 'instrument', ''), variant: 'line' }
+  const clearInstrumentWidget = applyWidgetRuntimePatch(seeded, kpiWidgetRuntimePatch(clearInstrument))
+  check(clearInstrumentWidget && clearInstrumentWidget.connectorId === 'binance-usdm' && !('instrument' in clearInstrumentWidget) && !('dataType' in clearInstrumentWidget) && clearInstrumentWidget.settings.value === '', 'clearing KPI Instrument deletes stale dependents while keeping Connector')
+  same(hydrateKpiWidgetState(clearInstrumentWidget), clearInstrument, 'cleared KPI Instrument reloads exactly')
+  const clearDataType = { selection: applyKpiSelection(presetState.selection, 'dataType', ''), variant: 'line' }
+  const clearDataTypeWidget = applyWidgetRuntimePatch(seeded, kpiWidgetRuntimePatch(clearDataType))
+  check(clearDataTypeWidget && clearDataTypeWidget.connectorId === 'binance-usdm' && clearDataTypeWidget.instrument === 'BTCUSDT' && !('dataType' in clearDataTypeWidget) && clearDataTypeWidget.settings.value === '', 'clearing KPI Data type deletes stale dependents while keeping parent selections')
+  same(hydrateKpiWidgetState(clearDataTypeWidget), clearDataType, 'cleared KPI Data type reloads exactly')
+  ensureKpiWidgetState(remountId, clearConnectorWidget); releaseKpiWidgetInstance(remountId); ensureKpiWidgetState(remountId, clearConnectorWidget)
+  same(currentRemount(), clearConnector, 'cleared KPI state stays cleared after same-ID reload remount')
+  const html = renderToStaticMarkup(createElement(Container, { id: 'ds3-kpi-preset', title: BTC_PRICE_CARD_PRESET.container.title, widget: { ...presetWidget, containerId: 'ds3-kpi-preset' }, onClose: () => {} }))
+  const selectedOption = (value: string, label: string): string => `<option value="${value}" selected="">${label}</option>`
+  check(html.includes('data-kpi-instrument="BTCUSDT"') && html.includes('data-kpi-variant="line"') && [selectedOption('binance-usdm', 'Binance USD-M'), selectedOption('BTCUSDT', 'BTCUSDT USD-M perpetual'), selectedOption('trades', 'Trades'), selectedOption(LAST_PRICE_VALUE, LAST_PRICE_LABEL), selectedOption('line', 'Line')].every((marker) => html.includes(marker)), 'hosted KPI Header controls and Body restore the BTC Price Card preset selections')
+  const blankHtml = renderToStaticMarkup(createElement(Container, { id: 'ds3-kpi-blank', title: 'KPI Card', onClose: () => {} }))
+  check(blankHtml.includes('data-kpi-instrument=""') && blankHtml.includes('data-kpi-variant="line"') && !blankHtml.includes('value="BTCUSDT" selected=""'), 'manual KPI Card Container stays empty without a WidgetConfig')
+  check(toolSource.includes('useWidgetRuntime') && toolSource.includes('instanceSeeds.get(instanceId)') && toolSource.includes('ensureKpiWidgetState(instanceId, widget)') && toolSource.includes('retainKpiWidgetInstance(instanceId)') && toolSource.includes('releaseKpiWidgetInstance(instanceId)') && toolSource.includes('persistWidget(kpiWidgetRuntimePatch(updateKpiWidgetState(instanceId, change)))'), 'KPI Card keys hydration to logical instance lifetime and persists user updates without hydration loops')
+} finally {
+  await server.close()
+}
 console.log(`PASS: kpi card checks (${checks} assertions)`)

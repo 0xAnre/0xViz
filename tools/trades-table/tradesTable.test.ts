@@ -1,11 +1,14 @@
 /** Deterministic Trades Table checks: bounded rows, formatting, selection, throttled delivery, states, sharing and policy. */
 // @ts-ignore project test harness lacks @types/node declarations
 import { readFileSync } from 'node:fs'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { createServer } from 'vite'
 import type { Connector, ConnectorMetadata, Trade, TradesListener } from '../../contracts/index.ts'
 import { MODULE_METADATA, moduleRegistry } from '../../app/modules.ts'
 import { createModuleRegistry } from '../../app/registry.ts'
 import { createTradesEngine } from '../../engine/index.ts'
-import { EMPTY_KPI_CARD_SELECTION, LAST_PRICE_VALUE, applyKpiSelection, kpiRequestKey, kpiSelectionRequest } from '../kpi-card/kpiCardModel.ts'
+import { EMPTY_KPI_CARD_SELECTION, KPI_CARD_ID, LAST_PRICE_VALUE, applyKpiSelection, kpiRequestKey, kpiSelectionRequest } from '../kpi-card/kpiCardModel.ts'
 import {
   EMPTY_TRADES_TABLE_SELECTION, EMPTY_TRADES_TABLE_STATE, LOADING_TRADES_TABLE_STATE, TRADES_TABLE_ID, TRADES_TABLE_MENU_REASONS, TRADES_TABLE_NAME,
   TRADES_TABLE_ROW_CAP, TRADES_TABLE_STATUS_LABELS, TRADES_TABLE_STATUS_MESSAGES, TRADES_TABLE_SUPPORTED_DATA, TRADES_TABLE_VALUE,
@@ -145,4 +148,65 @@ check(containerSource.includes('import { TradesTableTool }') && containerSource.
 check(modulesSource.includes("id: 'trades-table'") && !modulesSource.includes('TradesTableTool'), 'static registry metadata loads no Trades Table implementation')
 check(tableSource.includes('data-trades-table=""') && tableSource.includes('data-trades-row=""') && ['Time', 'Price', 'Quantity', 'Side'].every((heading) => tableSource.includes(`>${heading}</th>`)), 'Trades Table component renders bounded rows with Time, Price, Quantity and Side columns')
 check(['tabular-nums', 'text-right', 'text-left', 'text-muted-foreground', 'bg-card', 'text-card-foreground', 'border-border'].every((token) => tableSource.includes(token)) && tableSource.includes('${row.tone}') && !/#[0-9a-fA-F]{3,8}\b/.test(tableSource), 'Trades Table uses semantic theme tokens and tabular alignment without raw hex colours')
+const server = await createServer({ server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom', logLevel: 'error' })
+try {
+  const { hydrateTradesTableWidgetState, tradesTableWidgetRuntimePatch, ensureTradesTableWidgetState, retainTradesTableWidgetInstance, releaseTradesTableWidgetInstance, updateTradesTableWidgetState } = await server.ssrLoadModule('/tools/trades-table/TradesTableTool.tsx')
+  const { applyWidgetRuntimePatch } = await server.ssrLoadModule('/container/widgetRuntime.ts')
+  const { Container } = await server.ssrLoadModule('/container/Container.tsx')
+  const presetWidget = { containerId: 'trades-widget', toolId: TRADES_TABLE_ID, connectorId: 'binance-usdm', dataType: 'trades', instrument: 'BTCUSDT', settings: { value: TRADES_TABLE_VALUE, keep: true }, requiredModules: [{ id: TRADES_TABLE_ID, version: '^0.1.0' }, { id: 'binance-usdm', version: '^0.1.0' }] }
+  const emptyState = { selection: EMPTY_TRADES_TABLE_SELECTION }
+  const presetState = hydrateTradesTableWidgetState(presetWidget)
+  same(presetState, { selection: { connectorId: 'binance-usdm', instrument: 'BTCUSDT', dataType: 'trades', value: TRADES_TABLE_VALUE } }, 'Trades Table WidgetConfig restores its complete selection and Latest 100 Trades value')
+  same(tradesTableSelectionRequest(presetState.selection), { connectorId: 'binance-usdm', dataType: 'trades', instrument: 'BTCUSDT' }, 'restored Trades Table auto-loads its shared Trades request')
+  same(hydrateTradesTableWidgetState(undefined), emptyState, 'manual Trades Table without a WidgetConfig stays empty')
+  same(hydrateTradesTableWidgetState({ ...presetWidget, toolId: KPI_CARD_ID }), emptyState, 'mismatched Tool WidgetConfig falls back to empty Trades Table state')
+  same(hydrateTradesTableWidgetState({ ...presetWidget, connectorId: 'marketlens' }), emptyState, 'incompatible preset Connector falls back to empty state')
+  same(hydrateTradesTableWidgetState({ ...presetWidget, instrument: 'ETHUSDT' }), { selection: { connectorId: 'binance-usdm', instrument: '', dataType: '', value: '' } }, 'unsupported preset Instrument stops hydration at the Connector')
+  same(hydrateTradesTableWidgetState({ ...presetWidget, dataType: 'candles' }), { selection: { connectorId: 'binance-usdm', instrument: 'BTCUSDT', dataType: '', value: '' } }, 'unsupported preset Data type stops before Value')
+  same(hydrateTradesTableWidgetState({ ...presetWidget, settings: { value: 'bogus' } }), { selection: { connectorId: 'binance-usdm', instrument: 'BTCUSDT', dataType: 'trades', value: '' } }, 'invalid preset Value falls back safely')
+  const changed = { selection: { connectorId: 'hyperliquid', instrument: 'BTCUSDT', dataType: 'trades', value: TRADES_TABLE_VALUE } }
+  const patch = tradesTableWidgetRuntimePatch(changed)
+  same(patch, { connectorId: 'hyperliquid', instrument: 'BTCUSDT', dataType: 'trades', settings: { value: TRADES_TABLE_VALUE } }, 'Trades Table user changes serialize to a selection and settings patch')
+  const persisted = applyWidgetRuntimePatch(presetWidget, patch)
+  check(persisted && persisted.connectorId === 'hyperliquid' && persisted.instrument === 'BTCUSDT' && persisted.dataType === 'trades' && persisted.settings.value === TRADES_TABLE_VALUE && persisted.settings.keep === true && persisted.requiredModules.length === 2, 'runtime patch persists Trades Table changes and preserves unrelated settings and modules')
+  same(hydrateTradesTableWidgetState(persisted), changed, 'reload hydration restores persisted Trades Table changes')
+  same(tradesTableWidgetRuntimePatch({ selection: { connectorId: 'binance-usdm', instrument: '', dataType: '', value: '' } }), { connectorId: 'binance-usdm', instrument: null, dataType: null, settings: { value: '' } }, 'partial Trades Table selection emits explicit null deletions so canonical WidgetConfig storage stays valid')
+  const remountId = 'ds3-trades-remount', remountPreset = { ...presetWidget, containerId: remountId }, remountWidget = { ...remountPreset, connectorId: 'hyperliquid' }
+  const currentRemount = () => updateTradesTableWidgetState(remountId, (current) => current)
+  ensureTradesTableWidgetState(remountId, remountPreset)
+  updateTradesTableWidgetState(remountId, (current) => ({ ...current, selection: { connectorId: 'binance-usdm', instrument: 'BTCUSDT', dataType: 'trades', value: '' } }))
+  ensureTradesTableWidgetState(remountId, remountWidget)
+  same(currentRemount(), hydrateTradesTableWidgetState(remountWidget), 'same-ID imported Trades Table WidgetConfig seed rehydrates over stale state')
+  releaseTradesTableWidgetInstance(remountId)
+  ensureTradesTableWidgetState(remountId, remountPreset)
+  same(currentRemount(), presetState, 'same-ID Trades Table teardown and remount hydrates the fresh preset seed')
+  retainTradesTableWidgetInstance(remountId); retainTradesTableWidgetInstance(remountId)
+  releaseTradesTableWidgetInstance(remountId)
+  same(currentRemount(), presetState, 'one Trades Table consumer unmount keeps shared Header/Body state')
+  releaseTradesTableWidgetInstance(remountId)
+  ensureTradesTableWidgetState(remountId, remountPreset)
+  same(currentRemount(), presetState, 'StrictMode-style final Trades Table teardown and remount rehydrates the seed')
+  const clearConnector = { selection: applyTradesTableSelection(presetState.selection, 'connectorId', '') }
+  const clearConnectorWidget = applyWidgetRuntimePatch(presetWidget, tradesTableWidgetRuntimePatch(clearConnector))
+  check(clearConnectorWidget && !('connectorId' in clearConnectorWidget) && !('instrument' in clearConnectorWidget) && !('dataType' in clearConnectorWidget) && clearConnectorWidget.settings.value === '' && clearConnectorWidget.settings.keep === true && clearConnectorWidget.requiredModules.length === 2, 'clearing Trades Table Connector deletes stale optional fields and keeps unrelated settings and modules')
+  same(hydrateTradesTableWidgetState(clearConnectorWidget), clearConnector, 'cleared Trades Table Connector reloads exactly')
+  const clearInstrument = { selection: applyTradesTableSelection(presetState.selection, 'instrument', '') }
+  const clearInstrumentWidget = applyWidgetRuntimePatch(presetWidget, tradesTableWidgetRuntimePatch(clearInstrument))
+  check(clearInstrumentWidget && clearInstrumentWidget.connectorId === 'binance-usdm' && !('instrument' in clearInstrumentWidget) && !('dataType' in clearInstrumentWidget) && clearInstrumentWidget.settings.value === '', 'clearing Trades Table Instrument deletes stale dependents while keeping Connector')
+  same(hydrateTradesTableWidgetState(clearInstrumentWidget), clearInstrument, 'cleared Trades Table Instrument reloads exactly')
+  const clearDataType = { selection: applyTradesTableSelection(presetState.selection, 'dataType', '') }
+  const clearDataTypeWidget = applyWidgetRuntimePatch(presetWidget, tradesTableWidgetRuntimePatch(clearDataType))
+  check(clearDataTypeWidget && clearDataTypeWidget.connectorId === 'binance-usdm' && clearDataTypeWidget.instrument === 'BTCUSDT' && !('dataType' in clearDataTypeWidget) && clearDataTypeWidget.settings.value === '', 'clearing Trades Table Data type deletes stale dependents while keeping parent selections')
+  same(hydrateTradesTableWidgetState(clearDataTypeWidget), clearDataType, 'cleared Trades Table Data type reloads exactly')
+  ensureTradesTableWidgetState(remountId, clearConnectorWidget); releaseTradesTableWidgetInstance(remountId); ensureTradesTableWidgetState(remountId, clearConnectorWidget)
+  same(currentRemount(), clearConnector, 'cleared Trades Table state stays cleared after same-ID reload remount')
+  const html = renderToStaticMarkup(createElement(Container, { id: 'ds3-trades-preset', title: TRADES_TABLE_NAME, widget: { ...presetWidget, containerId: 'ds3-trades-preset' }, onClose: () => {} }))
+  const selectedOption = (value: string, label: string): string => `<option value="${value}" selected="">${label}</option>`
+  check(html.includes('data-trades-table-instrument="BTCUSDT"') && [selectedOption('binance-usdm', 'Binance USD-M'), selectedOption('BTCUSDT', 'BTCUSDT USD-M perpetual'), selectedOption('trades', 'Trades'), selectedOption(TRADES_TABLE_VALUE, TRADES_TABLE_VALUE_LABEL)].every((marker) => html.includes(marker)), 'hosted Trades Table Header controls and Body restore persisted selections')
+  const blankHtml = renderToStaticMarkup(createElement(Container, { id: 'ds3-trades-blank', title: TRADES_TABLE_NAME, onClose: () => {} }))
+  check(blankHtml.includes('data-trades-table-instrument=""') && !blankHtml.includes('value="BTCUSDT" selected=""'), 'manual Trades Table Container stays empty without a WidgetConfig')
+  check(toolSource.includes('useWidgetRuntime') && toolSource.includes('instanceSeeds.get(instanceId)') && toolSource.includes('ensureTradesTableWidgetState(instanceId, widget)') && toolSource.includes('retainTradesTableWidgetInstance(instanceId)') && toolSource.includes('releaseTradesTableWidgetInstance(instanceId)') && toolSource.includes('persistWidget(tradesTableWidgetRuntimePatch(updateTradesTableWidgetState(instanceId, change)))'), 'Trades Table keys hydration to logical instance lifetime and persists user updates without hydration loops')
+} finally {
+  await server.close()
+}
 console.log(`PASS: trades table checks (${checks} assertions)`)
