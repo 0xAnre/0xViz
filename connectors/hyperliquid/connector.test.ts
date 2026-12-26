@@ -257,9 +257,34 @@ async function accountFillsHistoryCheck(): Promise<void> {
   const client: HyperliquidAccountFillsExchange = { watchMyTrades: () => Promise.resolve([]), fetchMyTrades: (symbol, since, limit, params) => { calls.push([symbol, since, limit, params]); return Promise.resolve(pages[calls.length - 1] ?? []) }, close: () => { closed += 1; return Promise.resolve() } }
   const connector = createHyperliquidConnector({ createExchange: (address) => { equal(address, ADDRESS, 'Hyperliquid history forwards the trimmed public address to the lazy CCXT client'); return Promise.resolve(client) } })
   const fills = await connector.fetchAccountFillsHistory!('BTC', ` ${ADDRESS} `, { startTime: start, endTime: end })
-  same(calls, [[CCXT_SYMBOL, start, 2000, { until: end }], [CCXT_SYMBOL, start + 2099, 2000, { until: end }]], 'Hyperliquid history pages userFillsByTime forward from the newest fill within the half-open range')
+  same(calls, [[null, start, 2000, { until: end }], [null, start + 2099, 2000, { until: end }]], 'Hyperliquid history pages the unfiltered userFillsByTime forward from the newest fill within the half-open range')
   same([fills.length, fills[0], fills[fills.length - 1]], [2001, expected('hyperliquid', { tradeId: 'h0', timestamp: start + 100, side: 'buy' }), expected('hyperliquid', { tradeId: 'new', timestamp: start + 3000, side: 'sell' })], 'Hyperliquid history normalises, sorts, dedupes and drops out-of-range or other-address fills')
   equal(closed, 1, 'Hyperliquid history closes the lazy client exactly once')
+  // Regression B1: CCXT userFillsByTime is all-coin (server cap 2000) and CCXT filters the symbol
+  // client-side, so a full raw page yields far fewer than 2000 BTC rows; paging must not stop there.
+  const mixedCalls: unknown[][] = []
+  const mixedPage1 = Array.from({ length: 2000 }, (_, index) => index < 600
+    ? { ...rawTrade, id: `m-btc-${index}`, timestamp: start + 10 + index * 2, address: ADDRESS }
+    : { ...rawTrade, id: `m-eth-${index}`, symbol: 'ETH/USDC:USDC', timestamp: start + 11 + index * 2, address: ADDRESS })
+  const mixedPage2 = [
+    { ...rawTrade, id: 'm-btc-late', timestamp: start + 4500, side: 'sell', address: ADDRESS },
+    { ...rawTrade, id: 'm-btc-0', timestamp: start + 10, address: ADDRESS },
+    { ...rawTrade, id: 'm-btc-at-end', timestamp: end, address: ADDRESS },
+    { ...rawTrade, id: 'm-btc-other-owner', timestamp: start + 4600, address: `0x${'1'.repeat(40)}` },
+  ]
+  const mixedPages: readonly (readonly unknown[])[] = [mixedPage1, mixedPage2]
+  const mixedClient: HyperliquidAccountFillsExchange = { watchMyTrades: () => Promise.resolve([]), fetchMyTrades: (symbol, since, limit, params) => { mixedCalls.push([symbol, since, limit, params]); return Promise.resolve(mixedPages[mixedCalls.length - 1] ?? []) }, close: () => Promise.resolve() }
+  const mixedFills = await createHyperliquidConnector({ createExchange: () => Promise.resolve(mixedClient) }).fetchAccountFillsHistory!('BTC', ADDRESS, { startTime: start, endTime: end })
+  equal(`${mixedCalls.length}/${mixedCalls[0][0]}/${mixedCalls[1][0]}`, '2/undefined/undefined', 'a full all-coin page with fewer than 2000 BTC rows still requests the next page without a symbol filter')
+  same(mixedCalls.map((call) => call[1]), [start, start + 4009], 'cursor advances to the newest raw all-coin fill time, not the newest BTC fill')
+  const mixedIds = mixedFills.map((fill) => fill.tradeId)
+  check(mixedFills.length === 601 && new Set(mixedIds).size === 601 && mixedFills.every((fill) => fill.venue === 'hyperliquid' && fill.symbol === 'BTC' && fill.address === ADDRESS), 'mixed-coin paging keeps all 600 first-page BTC fills plus the second-page BTC fill with no duplicates or foreign coins')
+  same([mixedFills[0].tradeId, mixedFills[mixedFills.length - 1].tradeId, mixedIds.includes('m-btc-0'), mixedIds.includes('m-btc-at-end'), mixedIds.includes('m-btc-other-owner')], ['m-btc-0', 'm-btc-late', true, false, false], 'mixed-coin history dedupes by trade id and drops out-of-range or other-address fills')
+  const emptyFirstCalls: unknown[][] = [], emptyFirstPage = Array.from({ length: 2000 }, (_, index) => ({ ...rawTrade, id: `e-eth-${index}`, symbol: 'ETH/USDC:USDC', timestamp: start + 1 + index }))
+  const emptyFirstPages: readonly (readonly unknown[])[] = [emptyFirstPage, [{ ...rawTrade, id: 'e-btc', timestamp: start + 2500, address: ADDRESS }]]
+  const emptyFirstClient: HyperliquidAccountFillsExchange = { watchMyTrades: () => Promise.resolve([]), fetchMyTrades: (symbol, since, limit, params) => { emptyFirstCalls.push([symbol, since, limit, params]); return Promise.resolve(emptyFirstPages[emptyFirstCalls.length - 1] ?? []) }, close: () => Promise.resolve() }
+  const emptyFirstFills = await createHyperliquidConnector({ createExchange: () => Promise.resolve(emptyFirstClient) }).fetchAccountFillsHistory!('BTC', ADDRESS, { startTime: start, endTime: end })
+  same([emptyFirstCalls.length, emptyFirstFills.length, emptyFirstFills[0]?.tradeId], [2, 1, 'e-btc'], 'a full all-coin page with no BTC rows still advances to the next page instead of ending history')
   const noFetch: HyperliquidAccountFillsExchange = { watchMyTrades: () => Promise.resolve([]) }
   equal(await reject(() => createHyperliquidConnector({ createExchange: () => Promise.resolve(noFetch) }).fetchAccountFillsHistory!('BTC', ADDRESS, { startTime: start, endTime: end })), 'CCXT fetchMyTrades is unavailable for hyperliquid.', 'Hyperliquid history reports a missing CCXT fetchMyTrades surface')
   const badResponse: HyperliquidAccountFillsExchange = { watchMyTrades: () => Promise.resolve([]), fetchMyTrades: async () => null as never }

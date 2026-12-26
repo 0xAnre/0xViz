@@ -227,24 +227,29 @@ export function createHyperliquidConnector(options: HyperliquidConnectorOptions 
       if (window === null) throw new Error(`Invalid Account Fills history range for ${HYPERLIQUID_IDENTITY.id}.`)
       const client = await createExchange(tracked), byTradeId = new Map<string, AccountFill>()
       try {
-        // CCXT fetchMyTrades with since+until uses the public userFillsByTime window (2000 fills per page,
-        // ascending); pages advance to the newest returned fill time and identity dedupe removes repeats.
+        // CCXT fetchMyTrades with since+until uses the public userFillsByTime window, which has no coin
+        // filter: the server caps one page at 2000 fills across all coins and CCXT filters the requested
+        // symbol client-side afterwards. The page is therefore requested without a symbol so page
+        // fullness and cursor progress come from the unfiltered rows (a BTC-only page can legitimately
+        // hold fewer than 2000 rows, and a full all-coin page can hold no BTC rows); each page advances
+        // to the newest raw fill time (inclusive, identity dedupe removes repeats) within the bounded
+        // page budget, while normaliseHyperliquidAccountFill keeps the BTC fills.
         let cursor = window.startTime
         for (let page = 0; page < MAX_FILL_HISTORY_PAGES; page += 1) {
           const fetchPage = client.fetchMyTrades?.bind(client)
           if (!fetchPage) throw new Error(`CCXT fetchMyTrades is unavailable for ${HYPERLIQUID_IDENTITY.id}.`)
-          const rows = await fetchPage(CCXT_SYMBOL, cursor, FILL_HISTORY_PAGE_SIZE, { until: window.endTime })
+          const rows = await fetchPage(undefined, cursor, FILL_HISTORY_PAGE_SIZE, { until: window.endTime })
           if (!Array.isArray(rows)) throw new Error('CCXT fetchMyTrades returned a non-array response.')
-          let added = 0, newest = cursor
+          let newest = cursor
           for (const raw of rows) {
+            const rawTimestamp = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>).timestamp : undefined
+            if (isTimestamp(rawTimestamp) && rawTimestamp > newest) newest = rawTimestamp
             const fill = normaliseHyperliquidAccountFill(raw, tracked)
             const owner = typeof raw === 'object' && raw !== null && typeof (raw as Record<string, unknown>).address === 'string' ? normalisePublicWalletAddress((raw as Record<string, unknown>).address) : null
             if (fill === null || (owner !== null && owner.toLowerCase() !== tracked.toLowerCase()) || fill.timestamp < window.startTime || fill.timestamp >= window.endTime) continue
-            newest = Math.max(newest, fill.timestamp)
-            if (byTradeId.has(fill.tradeId)) continue
-            byTradeId.set(fill.tradeId, fill); added += 1
+            if (!byTradeId.has(fill.tradeId)) byTradeId.set(fill.tradeId, fill)
           }
-          if (rows.length < FILL_HISTORY_PAGE_SIZE || added === 0 || newest >= window.endTime) break
+          if (rows.length < FILL_HISTORY_PAGE_SIZE || newest <= cursor || newest >= window.endTime) break
           cursor = newest
         }
       } finally { try { await client.close?.() } catch { /* teardown is best effort */ } }
