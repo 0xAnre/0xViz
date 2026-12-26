@@ -5,6 +5,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, type R
 import { moduleRegistry } from '@/app/modules'
 import { Canvas } from '@/canvas/Canvas'
 import { HOSTED_TOOLS } from '@/container/Container'
+import { applyWidgetRuntimePatch, type WidgetRuntimeIdentity, type WidgetRuntimePatch } from '@/container/widgetRuntime'
 import { AppearanceControls, appearanceController, useAppearanceState, type AppearanceChoice } from '@/ui/appearance'
 import { CompatibilityWarning } from '@/ui/compatibility'
 import { SharingPanel } from '@/ui/sharing'
@@ -26,6 +27,10 @@ export type ShellPanel = (typeof PANELS)[number][0]
 const PANEL_TITLES: Record<ShellPanel, string> = { library: 'Widget Library', appearance: 'Appearance', sharing: 'Share', compatibility: 'Compatibility' }
 export const SHELL_PANELS = PANELS.map(([id, label]) => ({ id, label })) as readonly { readonly id: ShellPanel; readonly label: string }[]
 const TOOL_CHOICES: readonly AppearanceChoice[] = HOSTED_TOOLS.map((tool) => ({ id: tool.identity.id, label: tool.identity.displayName }))
+const widgetSignature = (widget: WidgetConfig): string => JSON.stringify([
+  widget.containerId, widget.toolId, widget.connectorId ?? null, widget.dataType ?? null, widget.instrument ?? null,
+  widget.settings, widget.requiredModules,
+])
 export interface ShellReport { readonly screenId: string; readonly containerId: string; readonly title: string; readonly report: CompatibilityReport }
 export interface ShellState {
   readonly controller: WorkspaceNavigationController; readonly workspace: Workspace; readonly panel: ShellPanel | null; readonly revision: number
@@ -33,6 +38,7 @@ export interface ShellState {
   readonly saveSource?: WidgetLibrarySaveSource; readonly workspaceSource: ShareSource; readonly widgetSource?: ShareSource
   readonly toolChoices: readonly AppearanceChoice[]; readonly widgetChoices: readonly AppearanceChoice[]
   setPanel(panel: ShellPanel | null): void; addPreset(addition: PresetAddition): void; openShare(share: DecodedShare): void
+  updateWidgetConfig(screenIndex: number, containerId: string, patch: WidgetRuntimePatch, identity?: WidgetRuntimeIdentity): void
 }
 export const ShellContext = createContext<ShellState | null>(null)
 export const useShell = (): ShellState => {
@@ -66,6 +72,18 @@ export function ShellProvider({ children }: { children: ReactNode }) {
   const appearance = useAppearanceState(appearanceController), [appearanceFor, setAppearanceFor] = useState<string | null>(null)
   const config = useMemo<WorkspaceConfig>(() => mergeWorkspaceOverlay(base.config, overlayRef.current), [base.config, overlayRev])
   const workspace = useMemo(() => resolveActiveWorkspace(config), [config])
+  const updateWidgetConfig = (screenIndex: number, containerId: string, patch: WidgetRuntimePatch, identity?: WidgetRuntimeIdentity) => {
+    const workspaceId = base.activeWorkspaceId, merged = mergeWorkspaceOverlay(base.config, overlayRef.current)
+    const target = merged.workspaces.find((candidate) => candidate.id === workspaceId), screen = target?.screens[screenIndex]
+    if (!target || !screen || !screen.layout.containers.some((container) => container.id === containerId)) return
+    const current = screen.widgets.find((widget) => widget.containerId === containerId)
+    const nextWidget = applyWidgetRuntimePatch(current, patch, identity)
+    if (!nextWidget || (current && widgetSignature(current) === widgetSignature(nextWidget))) return
+    const nextOverlay = addOverlayWidget(overlayRef.current, workspaceId, screenIndex, nextWidget)
+    overlayRef.current = nextOverlay
+    setOverlayRev((value) => value + 1)
+    saveWorkspaceConfig(mergeWorkspaceOverlay(base.config, nextOverlay), storageRef.current)
+  }
 
   useEffect(() => {
     if (appearanceFor === workspace.id) return
@@ -116,6 +134,9 @@ export function ShellProvider({ children }: { children: ReactNode }) {
   })
   const controller: WorkspaceNavigationController = {
     ...base,
+    config,
+    activeWorkspaceId: config.activeWorkspaceId,
+    activeWorkspace: workspace,
     createEmptyWorkspace: () => { pendingRef.current = { ...pendingRef.current, duplicate: undefined }; base.createEmptyWorkspace() },
     duplicateWorkspace: (workspaceId) => {
       pendingRef.current = { ...pendingRef.current, duplicate: { sourceId: workspaceId, beforeIds: base.config.workspaces.map((candidate) => candidate.id) } }
@@ -172,14 +193,14 @@ export function ShellProvider({ children }: { children: ReactNode }) {
   }, [workspace])
   const value: ShellState = {
     controller, workspace, panel, revision, reports, incompatibleCount, saveSource, workspaceSource, widgetSource, toolChoices: TOOL_CHOICES, widgetChoices,
-    setPanel, addPreset, openShare,
+    setPanel, addPreset, openShare, updateWidgetConfig,
   }
   return <ShellContext.Provider value={value}>{children}<ShellPanels /></ShellContext.Provider>
 }
 
 /** App-level Canvas mount: the existing #73/#9 Canvas receives the shared controller and remounts after structural additions. */
 export function ShellCanvas() {
-  const { controller, revision } = useShell()
+  const { controller, revision, updateWidgetConfig } = useShell()
   const hostRef = useRef<HTMLDivElement>(null), indexRef = useRef(controller.activeScreenIndex)
   indexRef.current = controller.activeScreenIndex
   useEffect(() => {
@@ -192,7 +213,7 @@ export function ShellCanvas() {
     })
     return () => cancelAnimationFrame(frame)
   }, [revision])
-  return <div ref={hostRef} className="h-full min-h-0"><Canvas key={revision} controller={controller} /></div>
+  return <div ref={hostRef} className="h-full min-h-0"><Canvas key={revision} controller={controller} onWidgetUpdate={updateWidgetConfig} /></div>
 }
 
 export function ShellPanels() {
