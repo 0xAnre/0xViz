@@ -102,4 +102,138 @@ equal(presetEnvelope.format, SHARE_FORMAT, 'preset uses share format'); equal(pr
 const blankDecoded = ok(decodeShare(blankPreset.shareCode)), starterDecoded = ok(decodeShare(starterPreset.shareCode))
 equal(blankDecoded.workspace?.screens.flatMap((screen) => screen.widgets).length, 0, 'blank preset has no widgets'); equal(starterDecoded.workspace?.screens[0].widgets.length, 1, 'starter preset delivers a widget on Screen 1')
 check(blankDecoded.canOpen && starterDecoded.canOpen, 'presets pass #76 validation before open'); check(starterPreset.shareCode === encodeShare({ kind: 'workspace', workspace: starterDecoded.workspace as Workspace }).code, 'preset codes re-encode deterministically')
+// Release-blocking sanitizer/privacy regression coverage (#55 review record / reopened #77).
+const withSettings = (settings: JsonObject): Workspace => ({ ...workspace, settings, screens: workspace.screens.map((screen, index) => index === 0 ? { ...screen, widgets: [{ ...widget, settings }] } : screen) })
+// Event-handler keys (case-insensitive) and free-text handler attributes are rejected; harmless prose remains.
+const handlerKeys = ['oninput', 'onkeydown', 'onchange', 'onmouseenter', 'onerror', 'onpointerdown', 'onfocus', 'onblur', 'onsubmit', 'ONInput']
+const handlerSettings: JsonObject = { keep: 'safe', safeNote: 'turn on lights', ...Object.fromEntries(handlerKeys.map((key, index) => [key, `handler-fixture-${index}`])), note: 'oninput=alert(1)', note2: 'please use onkeydown=doThing()' }
+const handlerExport = encodeShare({ kind: 'workspace', workspace: withSettings(handlerSettings) })
+for (const key of ['oninput', 'onkeydown', 'onchange', 'onmouseenter', 'onerror', 'onpointerdown']) check(handlerExport.removed.includes(`workspace.settings.${key}`) && handlerExport.removed.includes(`widgets.container-1.settings.${key}`), `event-handler key ${key} is removed and reported`)
+check(handlerExport.removed.includes('workspace.settings.note') && handlerExport.removed.includes('workspace.settings.note2'), 'free-text on...= handler attributes are removed')
+check(!handlerExport.code.includes('handler-fixture-') && !handlerExport.code.includes('oninput=alert(1)') && !handlerExport.code.includes('onkeydown=doThing'), 'event-handler fixtures are omitted from export')
+const handlerDecoded = ok(decodeShare(handlerExport.code)); sameAs(handlerDecoded.workspace?.settings, { keep: 'safe', safeNote: 'turn on lights' }, 'safe prose mentioning on survives event-handler sanitization')
+// Executable JS/function bodies and script keys under otherwise safe keys are rejected.
+const codeSettings: JsonObject = { keep: 'safe', description: 'safe description', safeProse: 'Use price function optionally', safeArray: ['keep', 'safe'],
+  functionBody: 'function(){ alert(1) }', arrow: '() => 1', declaration: 'const x = 1; alert(x)', returnBody: 'return document.cookie;', windowAccess: 'window.location="x"',
+  htmlPayload: '<iframe src=x>', jsScheme: 'javascript:alert(1)', newFunction: 'new Function("return 1")', assignment: 'x = 1; y = 2',
+  evalCall: 'eval("1+1")', timeoutCall: 'setTimeout(run, 1)', alertCall: 'alert(1)', fetchCall: 'fetch("/api")', documentAccess: 'document.cookie', returnLiteral: 'return 1', throwBody: 'throw new Error("x")',
+  scripts: ['alert(1)'], inlineScript: 'alert(2)', scriptTag: 'x', userScript: 'y', script: 'alert(3)' }
+const codeExport = encodeShare({ kind: 'workspace', workspace: withSettings(codeSettings) })
+for (const value of ['function(){', '=>', 'const x = 1', 'document.cookie', 'window.location', '<iframe', 'javascript:alert(1)', 'new Function', 'x = 1', 'eval(', 'setTimeout(', 'alert(1)', 'fetch(', 'return 1', 'throw new Error'])
+  check(!codeExport.code.includes(value), `export omits executable fixture ${value}`)
+for (const key of ['functionBody', 'arrow', 'declaration', 'returnBody', 'windowAccess', 'htmlPayload', 'jsScheme', 'newFunction', 'assignment', 'evalCall', 'timeoutCall', 'alertCall', 'fetchCall', 'documentAccess', 'returnLiteral', 'throwBody'])
+  check(codeExport.removed.includes(`workspace.settings.${key}`) && codeExport.removed.includes(`widgets.container-1.settings.${key}`), `executable value under safe key ${key} is removed and reported`)
+for (const key of ['scripts', 'inlineScript', 'scriptTag', 'userScript', 'script']) check(codeExport.removed.includes(`workspace.settings.${key}`), `executable key ${key} is removed and reported`)
+const codeDecoded = ok(decodeShare(codeExport.code))
+sameAs(codeDecoded.workspace?.settings, { keep: 'safe', description: 'safe description', safeProse: 'Use price function optionally', safeArray: ['keep', 'safe'] }, 'safe strings and non-script keys survive executable sanitization')
+sameAs(codeDecoded.workspace?.screens[0].widgets[0].settings, { keep: 'safe', description: 'safe description', safeProse: 'Use price function optionally', safeArray: ['keep', 'safe'] }, 'widget-side executable sanitization matches workspace sanitization')
+// Personal name/phone/street and credential/password free-text values are rejected; safe prose survives.
+const personalSettings: JsonObject = { keep: 'safe', safeProse: 'price above 100', safeTitle: 'Blank Workspace', safeName: 'Research', safeTitle2: 'Widget Library',
+  safeValue: 'Moving Average (20)', safeMarketLabel: 'Order Book Depth', safeCodeProse: 'Use price function optionally',
+  noteName: 'contact John Doe', noteName2: 'Alice Smith', notePhone: 'call +15550100', notePhone2: '555-0100', noteStreet: '123 Main Street', noteStreet2: '742 Evergreen Terrace',
+  noteCredential: 'password=hunter2', noteCredential2: 'apiKey=sk-test-secret-value', noteCredential3: 'access_token=abcd1234efgh', noteToken: 'token=abcd1234efgh', noteBearer: 'bearer ABCDEFGHIJKLMNOP', noteGithub: 'ghp_abcdefghijklmnop', noteSecret: 'secret: topsecretvalue' }
+const personalExport = encodeShare({ kind: 'workspace', workspace: withSettings(personalSettings) })
+for (const secret of ['John Doe', 'Alice Smith', '+15550100', '555-0100', '123 Main Street', '742 Evergreen Terrace', 'hunter2', 'sk-test-secret-value', 'abcd1234efgh', 'ABCDEFGHIJKLMNOP', 'ghp_abcdefghijklmnop', 'topsecretvalue'])
+  check(!personalExport.code.includes(secret), `export omits personal/secret fixture ${secret}`)
+for (const key of ['noteName', 'noteName2', 'notePhone', 'notePhone2', 'noteStreet', 'noteStreet2', 'noteCredential', 'noteCredential2', 'noteCredential3', 'noteToken', 'noteBearer', 'noteGithub', 'noteSecret'])
+  check(personalExport.removed.includes(`workspace.settings.${key}`), `personal/secret fixture ${key} is removed and reported`)
+const personalDecoded = ok(decodeShare(personalExport.code))
+sameAs(personalDecoded.workspace?.settings, { keep: 'safe', safeProse: 'price above 100', safeTitle: 'Blank Workspace', safeName: 'Research', safeTitle2: 'Widget Library', safeValue: 'Moving Average (20)', safeMarketLabel: 'Order Book Depth', safeCodeProse: 'Use price function optionally' }, 'safe personal-adjacent prose survives sanitization')
+const personalOptIn = encodeShare({ kind: 'workspace', workspace: withSettings(personalSettings) }, { includeWalletAddresses: true })
+for (const secret of ['hunter2', 'topsecretvalue', 'sk-test-secret-value', 'ghp_abcdefghijklmnop']) check(!personalOptIn.code.includes(secret), `credentials/password text never survives wallet opt-in (${secret})`)
+// Wallet/address coverage: case-insensitive/wider forms, Solana base58, ENS, legacy formats, free-text values and credential keys.
+const walletSettings: JsonObject = { keep: 'safe', safeText: 'Wallet settings', safeCount: 2,
+  note0X: '0X1111111111111111111111111111111111111111', noteBech32: 'BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7K',
+  noteSolana: 'So11111111111111111111111111111111111111112', noteSolana2: '4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T',
+  noteEns: 'alice.eth', noteEns2: 'trader.base.eth', noteLegacy: '1BoatSLRHtKNngkdXEeobR76b53LETtpyT', noteEmbedded: 'send to 0X1111111111111111111111111111111111111111 now',
+  sshKey: 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ fixture', authHeader: 'Bearer fixture-token-value', pubkey: 'pubkey-fixture-value', publicKey: 'public-key-fixture-value', wallet: 'wallet-fixture-value', address: 'address-fixture-value' }
+const walletFixtures = ['0X1111111111111111111111111111111111111111', 'BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7K', 'So11111111111111111111111111111111111111112', '4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T', 'alice.eth', 'trader.base.eth', '1BoatSLRHtKNngkdXEeobR76b53LETtpyT', 'ssh-rsa', 'Bearer fixture-token-value', 'pubkey-fixture-value', 'public-key-fixture-value']
+const walletSanitized = encodeShare({ kind: 'workspace', workspace: withSettings(walletSettings) })
+for (const fixture of walletFixtures) check(!walletSanitized.code.includes(fixture), `wallet/address/credential fixture ${fixture} is omitted by default`)
+for (const key of ['note0X', 'noteBech32', 'noteSolana', 'noteSolana2', 'noteEns', 'noteEns2', 'noteLegacy', 'noteEmbedded', 'sshKey', 'authHeader', 'pubkey', 'publicKey', 'wallet', 'address'])
+  check(walletSanitized.removed.includes(`workspace.settings.${key}`), `wallet/credential key ${key} is removed and reported`)
+const walletSanitizedDecoded = ok(decodeShare(walletSanitized.code)); sameAs(walletSanitizedDecoded.workspace?.settings, { keep: 'safe', safeText: 'Wallet settings', safeCount: 2 }, 'safe non-wallet settings survive address sanitization')
+const walletOptIn = encodeShare({ kind: 'workspace', workspace: withSettings(walletSettings) }, { includeWalletAddresses: true })
+for (const address of ['0X1111111111111111111111111111111111111111', 'BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7K', 'So11111111111111111111111111111111111111112', '4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T', 'alice.eth', 'trader.base.eth', '1BoatSLRHtKNngkdXEeobR76b53LETtpyT']) check(walletOptIn.code.includes(address), `explicit wallet opt-in preserves address ${address}`)
+const walletOptInDecoded = ok(decodeShare(walletOptIn.code, { includeWalletAddresses: true })).workspace?.settings as JsonObject
+for (const key of ['note0X', 'noteBech32', 'noteSolana', 'noteSolana2', 'noteEns', 'noteEns2', 'noteLegacy', 'noteEmbedded']) check(typeof walletOptInDecoded[key] === 'string', `explicit opt-in imports address ${key}`)
+for (const fixture of ['ssh-rsa', 'Bearer fixture-token-value', 'pubkey-fixture-value', 'public-key-fixture-value']) check(!walletOptIn.code.includes(fixture), `credential key value ${fixture} stays excluded with wallet opt-in`)
+const walletDefaultFromOptIn = ok(decodeShare(walletOptIn.code)).workspace?.settings as JsonObject
+for (const key of ['note0X', 'noteBech32', 'noteSolana', 'noteSolana2', 'noteEns', 'noteEns2', 'noteLegacy', 'noteEmbedded']) equal(walletDefaultFromOptIn[key], undefined, `default import still omits opted-in address ${key}`)
+// Custom-key market payloads are rejected structurally; safe arrays and objects remain.
+const marketSettings: JsonObject = { keep: 'safe', safeText: 'keep me', safeList: [1, 2], safeObjects: [{ label: 'x', enabled: true }], safePeriods: [5, 10, 20, 50, 100, 200],
+  data: [{ time: 1700000000000, open: 1, high: 2, low: 0.5, close: 1.5, volume: 10 }], custom: [[1700000000000, 1, 2, 0.5, 1.5, 10]],
+  blob: { bids: [[1, 2]], asks: [[2, 3]] }, customTrades: [{ price: 100, qty: 2, time: 1700000000 }], customOrderBook: { bids: [[100, 1]], asks: [[101, 1]] } }
+const marketSanitized = encodeShare({ kind: 'workspace', workspace: withSettings(marketSettings) })
+for (const key of ['data', 'custom', 'blob', 'customTrades', 'customOrderBook']) check(marketSanitized.removed.includes(`workspace.settings.${key}`), `custom-key market payload ${key} is removed and reported`)
+check(!marketSanitized.code.includes('1700000000000') && !marketSanitized.code.includes('0.5'), 'custom-key market payload values are omitted')
+const marketDecoded = ok(decodeShare(marketSanitized.code)); sameAs(marketDecoded.workspace?.settings, { keep: 'safe', safeText: 'keep me', safeList: [1, 2], safeObjects: [{ label: 'x', enabled: true }], safePeriods: [5, 10, 20, 50, 100, 200] }, 'safe arrays/objects survive market-payload sanitization')
+// Removed-field accounting: allowlist-stripped fields, payload extras and layout normalization are reported with deterministic non-leaking paths.
+const accountingWorkspace = {
+  ...workspace, extraField: 'dropped-workspace-value', name: 'Alice Smith',
+  screens: workspace.screens.map((screen, screenIndex) => screenIndex !== 0 ? screen : {
+    ...screen, extraScreen: 'dropped-screen-value',
+    layout: { ...screen.layout, extraLayout: 'dropped-layout-value', containers: [{ ...container, extraContainer: 'dropped-container-value' }] },
+    widgets: [{ ...widget, extraWidget: 'dropped-widget-value', requiredModules: widget.requiredModules.map((module, index) => index === 0 ? { ...module, acquisitionUrl: 'https://example.invalid/acq' } : module) }],
+  }),
+} as unknown as Workspace
+const accountingExport = encodeShare({ kind: 'workspace', workspace: accountingWorkspace })
+for (const path of ['workspace.extraField', 'workspace.name', 'screens[0].extraScreen', 'screens[0].layout.extraLayout', 'layout.container-1.extraContainer', 'widgets.container-1.extraWidget', 'widgets.container-1.requiredModules[0].acquisitionUrl'])
+  check(accountingExport.removed.includes(path), `removed accounting reports ${path}`)
+check(!accountingExport.code.includes('dropped-') && !accountingExport.code.includes('Alice Smith') && !accountingExport.code.includes('example.invalid'), 'allowlist-stripped values and personal workspace name do not leak')
+sameAs(encodeShare({ kind: 'workspace', workspace: accountingWorkspace }).removed, accountingExport.removed, 'removed paths are deterministic across exports')
+const accountingRaw = JSON.stringify({ format: SHARE_FORMAT, formatVersion: SHARE_FORMAT_VERSION, kind: 'workspace', payload: { workspace: accountingWorkspace, extraPayload: 'dropped-payload-value' } })
+const accountingImport = ok(decodeShare(accountingRaw))
+for (const path of ['payload.extraPayload', 'workspace.extraField', 'workspace.name', 'screens[0].extraScreen', 'screens[0].layout.extraLayout', 'layout.container-1.extraContainer', 'widgets.container-1.extraWidget', 'widgets.container-1.requiredModules[0].acquisitionUrl'])
+  check(accountingImport.removed.includes(path), `import removed accounting reports ${path}`)
+sameAs(accountingImport.removed, ok(decodeShare(accountingRaw)).removed, 'import removed paths are deterministic')
+for (const path of accountingImport.removed) check(!path.includes('Alice Smith') && !path.includes('example.invalid') && !path.includes('dropped-'), 'removed paths never leak stripped values')
+equal(accountingImport.workspace?.name, 'Workspace', 'personal workspace name falls back to Workspace')
+// Widget-share allowlist/payload accounting and widget container x-clamp reporting.
+const extraWidgetExport = encodeShare({ kind: 'widget', container: { ...container, extraContainer: 'dropped-container-value' } as StoredContainer,
+  widget: { ...widget, extraWidget: 'dropped-widget-value', requiredModules: [{ ...widget.requiredModules[0], acquisitionUrl: 'https://example.invalid/acq' }, widget.requiredModules[1]] } as unknown as WidgetConfig })
+for (const path of ['container.extraContainer', 'widget.extraWidget', 'widget.requiredModules[0].acquisitionUrl']) check(extraWidgetExport.removed.includes(path), `widget export removed accounting reports ${path}`)
+check(!extraWidgetExport.code.includes('dropped-') && !extraWidgetExport.code.includes('example.invalid'), 'widget allowlist-stripped values do not leak')
+const rawWidgetShare = JSON.parse(extraWidgetExport.code) as { payload: Record<string, unknown> }
+rawWidgetShare.payload.extraPayload = 'dropped-widget-payload-value'
+;(rawWidgetShare.payload.container as Record<string, unknown>).extraContainer = 'dropped-container-value'
+const rawWidgetBody = rawWidgetShare.payload.widget as Record<string, unknown> & { requiredModules: Record<string, unknown>[] }
+rawWidgetBody.extraWidget = 'dropped-widget-value'; rawWidgetBody.requiredModules[0].acquisitionUrl = 'https://example.invalid/acq'
+const extraWidgetImport = ok(decodeShare(JSON.stringify(rawWidgetShare)))
+for (const path of ['payload.extraPayload', 'container.extraContainer', 'widget.extraWidget', 'widget.requiredModules[0].acquisitionUrl']) check(extraWidgetImport.removed.includes(path), `widget import removed accounting reports ${path}`)
+const clampedWidgetShare = encodeShare({ kind: 'widget', container: { ...container, x: 30 } as StoredContainer, widget })
+check(clampedWidgetShare.removed.includes('container.x'), 'widget container x-clamp is reported')
+equal(ok(decodeShare(clampedWidgetShare.code)).widget?.container.x, 24, 'widget container x-clamps to the 36-column grid limit')
+// Workspace layout normalization reporting: duplicate containers, stackOrder filtering and x-clamp.
+const normalizationWorkspace: Workspace = { ...workspace, screens: workspace.screens.map((screen, index) => index === 0 ? { ...screen,
+  layout: { containers: [{ ...container, id: 'container-a', x: 30 }, { ...container, id: 'container-a' }], stackOrder: ['container-a', 'missing-id'] }, widgets: [] } : screen) }
+const normalizationExport = encodeShare({ kind: 'workspace', workspace: normalizationWorkspace })
+for (const path of ['layout.container-a.x', 'screens[0].layout.containers[1]', 'screens[0].layout.stackOrder']) check(normalizationExport.removed.includes(path), `layout normalization reports ${path}`)
+const normalizationDecoded = ok(decodeShare(normalizationExport.code)).workspace
+check(normalizationDecoded?.screens[0].layout.containers.length === 1 && normalizationDecoded?.screens[0].layout.containers[0].id === 'container-a' && normalizationDecoded?.screens[0].layout.containers[0].x === 24, 'layout normalization keeps one clamped container')
+sameAs(normalizationDecoded?.screens[0].layout.stackOrder, ['container-a'], 'layout normalization cleans stackOrder')
+check(!normalizationExport.code.includes('missing-id'), 'filtered stackOrder id is omitted')
+// Sensitive keys never echo sensitive key text in removed paths and are excluded from output.
+const sensitiveKeyWorkspace = { ...workspace, settings: { 'owner@example.invalid': 'dropped-owner', '0x1111111111111111111111111111111111111111': 'dropped-wallet-key', 'password=hunter2': 'dropped-password-key', keep: 'safe' } } as unknown as Workspace
+const sensitiveKeyExport = encodeShare({ kind: 'workspace', workspace: sensitiveKeyWorkspace })
+equal(sensitiveKeyExport.removed.length, 3, 'sensitive settings keys are all reported')
+check(sensitiveKeyExport.removed.every((path) => path === 'workspace.settings.<redacted>'), 'sensitive key paths are redacted deterministically')
+check(!sensitiveKeyExport.removed.some((path) => path.includes('@') || path.includes('1111111111') || path.includes('hunter2')), 'sensitive key text never leaks into removed paths')
+check(!sensitiveKeyExport.code.includes('owner@example.invalid') && !sensitiveKeyExport.code.includes('0x1111111111111111111111111111111111111111') && !sensitiveKeyExport.code.includes('password=hunter2'), 'sensitive keys are omitted from export')
+sameAs(ok(decodeShare(sensitiveKeyExport.code)).workspace?.settings, { keep: 'safe' }, 'only safe settings keys survive sensitive-key sanitization')
+// Workspace-name sanitization for sensitive values with safe names preserved.
+const unsafeNames = ['Alice Smith', '123 Main Street', '+15550100', 'password=hunter2', 'javascript:alert(1)', '0X1111111111111111111111111111111111111111', 'BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7K', 'alice.eth', 'So11111111111111111111111111111111111111112']
+for (const name of unsafeNames) { const nameWorkspace = { ...workspace, name }, nameExport = encodeShare({ kind: 'workspace', workspace: nameWorkspace }); equal(ok(decodeShare(nameExport.code)).workspace?.name, 'Workspace', `unsafe workspace name ${name} falls back to Workspace`); check(nameExport.removed.includes('workspace.name') && !nameExport.code.includes(name), `unsafe workspace name ${name} is removed and reported`) }
+for (const name of ['Research', 'Blank Workspace', 'Widget Library', 'Market Overview', 'Example Workspace', 'KPI Starter']) { const nameWorkspace = { ...workspace, name }, nameExport = encodeShare({ kind: 'workspace', workspace: nameWorkspace }); check(!nameExport.removed.includes('workspace.name'), `safe workspace name ${name} is not removed`); equal(ok(decodeShare(nameExport.code)).workspace?.name, name, `safe workspace name ${name} round-trips`) }
+// Safe edge content is not over-sanitized.
+const safeEdgeSettings: JsonObject = { keep: 'safe', decimals: 2, timeframe: '1h', symbol: 'BTCUSDT', onlyShowGrid: true, onlineStatus: 'ok', title: 'Blank Workspace', subtitle: 'Widget Library', exampleTitle: 'Example Widget', indicator: 'Moving Average (20)', prose: 'Use price function optionally', note: 'price above 100', depthLabel: 'Order Book Depth', periods: [5, 10, 20, 50, 100, 200], label: 'Research' }
+const safeEdgeExport = encodeShare({ kind: 'workspace', workspace: withSettings(safeEdgeSettings) })
+equal(safeEdgeExport.removed.length, 0, 'safe edge settings/keys remove nothing')
+sameAs(ok(decodeShare(safeEdgeExport.code)).workspace?.settings, safeEdgeSettings, 'safe edge settings round-trip unchanged')
+// Legacy v0 migration still migrates and applies sanitization/accounting.
+const legacyDirty = ok(decodeShare(JSON.stringify({ format: SHARE_FORMAT, version: 0, kind: 'workspace', workspace: withSettings(personalSettings) })))
+equal(legacyDirty.migratedFrom, 0, 'legacy v0 dirty workspace still migrates from version 0')
+check(legacyDirty.removed.includes('workspace.settings.noteCredential') && legacyDirty.removed.includes('widgets.container-1.settings.noteCredential'), 'legacy v0 migration reports sanitized fields')
+check(!JSON.stringify(legacyDirty).includes('hunter2') && !JSON.stringify(legacyDirty.workspace).includes('Alice Smith'), 'legacy v0 migration never retains personal or secret values')
+equal(legacyDirty.workspace?.settings.keep, 'safe', 'legacy v0 migration preserves safe settings')
 console.log(`PASS: sharing checks (${checks} assertions)`)
