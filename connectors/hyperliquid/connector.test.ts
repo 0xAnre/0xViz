@@ -80,20 +80,20 @@ const rawBook = { symbol: CCXT_SYMBOL, timestamp: T0, bids: [['42000', '2'], [42
 const expectedBook = (timestamp = T0, bids = [{ price: 42000.5, quantity: 1.25 }, { price: 42000, quantity: 2 }], asks = [{ price: 42001, quantity: 0.5 }, { price: 42002, quantity: 3 }]): OrderBook => ({ timestamp, venue: 'hyperliquid', symbol: MARKET_INSTRUMENT, bids, asks })
 type MarketStep = { type: 'resolve'; value: unknown } | { type: 'reject'; error: unknown } | { type: 'pending' }
 function fakeMarketExchange(steps: readonly MarketStep[] = [], unwatchResult: () => Promise<unknown> = () => Promise.resolve()) {
-  const watchCalls: Array<{ method: 'trades' | 'candles' | 'book'; args: (string | undefined)[] }> = [], fetchCalls: string[] = [], unwatchCalls: Array<{ method: 'trades' | 'candles' | 'book'; args: (string | undefined)[] }> = [], pending: Array<{ resolve: (value: unknown) => void }> = []
+  const watchCalls: Array<{ method: 'trades' | 'candles' | 'book'; args: (string | undefined)[] }> = [], fetchCalls: string[] = [], fetchArgs: unknown[][] = [], unwatchCalls: Array<{ method: 'trades' | 'candles' | 'book'; args: (string | undefined)[] }> = [], pending: Array<{ resolve: (value: unknown) => void }> = []
   let stepIndex = 0, closeCalls = 0
   const next = (): Promise<unknown> => { const step = steps[stepIndex]; stepIndex += 1; if (step?.type === 'resolve') return Promise.resolve(step.value); if (step?.type === 'reject') return Promise.reject(step.error); return new Promise<unknown>((resolve) => { pending.push({ resolve }) }) }
   const client: HyperliquidMarketExchange = {
     watchTrades(symbol) { watchCalls.push({ method: 'trades', args: [symbol] }); return next() as Promise<readonly unknown[]> },
     watchOHLCV(symbol, timeframe) { watchCalls.push({ method: 'candles', args: [symbol, timeframe] }); return next() as Promise<readonly unknown[]> },
     watchOrderBook(symbol) { watchCalls.push({ method: 'book', args: [symbol] }); return next() },
-    fetchOHLCV(symbol, timeframe) { fetchCalls.push(`${symbol}:${timeframe}`); return next() as Promise<readonly unknown[]> },
+    fetchOHLCV(symbol, timeframe, since, limit) { fetchCalls.push(`${symbol}:${timeframe}`); fetchArgs.push([symbol, timeframe, since, limit]); return next() as Promise<readonly unknown[]> },
     unWatchTrades(symbol) { unwatchCalls.push({ method: 'trades', args: [symbol] }); return unwatchResult() },
     unWatchOHLCV(symbol, timeframe) { unwatchCalls.push({ method: 'candles', args: [symbol, timeframe] }); return unwatchResult() },
     unWatchOrderBook(symbol) { unwatchCalls.push({ method: 'book', args: [symbol] }); return unwatchResult() },
     close() { closeCalls += 1; for (const item of pending.splice(0)) item.resolve([]); return Promise.resolve() },
   }
-  return { client, watchCalls, fetchCalls, unwatchCalls, pending, get closeCalls() { return closeCalls } }
+  return { client, watchCalls, fetchCalls, fetchArgs, unwatchCalls, pending, get closeCalls() { return closeCalls } }
 }
 async function hyperliquidMarketMetadataCheck(): Promise<void> {
   let marketCreated = false, fillsCreated = false
@@ -131,6 +131,34 @@ async function hyperliquidCandleHistoryCheck(): Promise<void> {
   try { await createHyperliquidConnector({ createMarketExchange: () => Promise.resolve(failing.client) }).fetchCandleHistory(MARKET_INSTRUMENT, '1m') } catch (error) { equal(error, boom, 'fetchOHLCV rejection propagates'); rejects += 1 }
   try { await createHyperliquidConnector({ createMarketExchange: () => Promise.resolve(badShape.client) }).fetchCandleHistory(MARKET_INSTRUMENT, '1m') } catch { rejects += 1 }
   equal(`${rejects}/${failing.closeCalls}/${badShape.closeCalls}`, '2/1/1', 'failed and non-array history requests reject and close the client')
+}
+async function hyperliquidCandleOlderPageCheck(): Promise<void> {
+  const boundary = T0 + 2 * 60_000
+  const olderRows: readonly unknown[] = [
+    [T0, 42000.1, 42010.5, 41995.2, 42001, 5], null,
+    [T0 + 60_000, 42000.1, 42010.5, 41995.2, 42002, 6],
+    [T0 + 60_000, 42000.1, 42010.5, 41995.2, 42009, 7],
+    [boundary, 42000.1, 42010.5, 41995.2, 42003, 8],
+    [boundary + 60_000, 42000.1, 42010.5, 41995.2, 42004, 9],
+  ]
+  const fake = fakeMarketExchange([{ type: 'resolve', value: olderRows }, { type: 'resolve', value: olderRows }]); let creates = 0
+  const connector = createHyperliquidConnector({ createMarketExchange: () => { creates += 1; return Promise.resolve(fake.client) } })
+  equal(creates, 0, 'creating the connector does not import or create CCXT before an older-page fetch')
+  same(
+    await connector.fetchCandleHistory(MARKET_INSTRUMENT, '1m', { before: boundary, limit: 2 }),
+    [expectedCandle('1m', 60_000, T0, 42001, 5), expectedCandle('1m', 60_000, T0 + 60_000, 42009, 7)],
+    'older page normalises, sorts and dedupes candles strictly older than the boundary',
+  )
+  same(fake.fetchArgs[0], [CCXT_SYMBOL, '1m', T0, 2], 'older page uses CCXT fetchOHLCV since = before - limit * interval and the page limit')
+  await connector.fetchCandleHistory(MARKET_INSTRUMENT, '1m', { before: 10, limit: 5 })
+  equal(fake.fetchArgs[1][2], 0, 'older page since clamps at epoch zero')
+  equal(`${creates}/${fake.closeCalls}`, '2/2', 'each older-page fetch lazily creates one exchange and closes it after fetching')
+  const lazy = createHyperliquidConnector({ createMarketExchange: () => { creates += 1; return Promise.reject(new Error('unexpected')) } })
+  let invalidRejects = 0
+  for (const older of [{ before: -1, limit: 1 }, { before: 1.5, limit: 1 }, { before: boundary, limit: 0 }, { before: boundary, limit: 2.5 }]) {
+    try { await lazy.fetchCandleHistory(MARKET_INSTRUMENT, '1m', older) } catch { invalidRejects += 1 }
+  }
+  equal(`${invalidRejects}/${creates}`, '4/2', 'invalid older-page requests reject without creating a CCXT client')
 }
 async function hyperliquidTradeStreamCheck(): Promise<void> {
   const fake = fakeMarketExchange([{ type: 'resolve', value: [null, 'bad', rawMarketBuy, rawMarketSell] }, { type: 'pending' }]), delivered: Trade[] = [], errors: unknown[] = [], gotBoth = deferred<void>()
@@ -219,7 +247,7 @@ async function hyperliquidOrderBookEngineSharingCheck(): Promise<void> {
 }
 await metadataAndNormalisationCheck(); await streamCheck(); await reconnectAndListenerCheck()
 const accountFillsChecks = checks
-await hyperliquidMarketMetadataCheck(); await hyperliquidMarketNormalisationCheck(); await hyperliquidCandleHistoryCheck()
+await hyperliquidMarketMetadataCheck(); await hyperliquidMarketNormalisationCheck(); await hyperliquidCandleHistoryCheck(); await hyperliquidCandleOlderPageCheck()
 await hyperliquidTradeStreamCheck(); await hyperliquidCandleStreamCheck(); await hyperliquidOrderBookStreamCheck(); await hyperliquidTeardownCheck()
 await hyperliquidTradeReconnectCheck(); await hyperliquidCandleReconnectCheck(); await hyperliquidOrderBookReconnectCheck(); await hyperliquidOrderBookUnavailableCheck()
 await hyperliquidTradesEngineSharingCheck(); await hyperliquidCandlesEngineSharingCheck(); await hyperliquidOrderBookEngineSharingCheck()

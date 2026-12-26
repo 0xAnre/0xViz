@@ -120,4 +120,25 @@ check(
   'Connector contract exposes optional live candle subscription',
 )
 
+// Older-page requests are an optional third argument: legacy two-argument connectors stay valid.
+const legacyHistoryConnector: Pick<Connector, 'fetchCandleHistory'> = {
+  fetchCandleHistory: async () => [sampleCandle],
+}
+const olderPageRequests: Array<{ before: number; limit: number } | undefined> = []
+const pageAwareConnector: Pick<Connector, 'fetchCandleHistory'> = {
+  async fetchCandleHistory(instrument, _timeframe, older) {
+    equal(instrument, 'BTCUSDT', 'older page request targets the requested instrument')
+    olderPageRequests.push(older)
+    return older === undefined ? [sampleCandle] : [{ ...sampleCandle, openTime: older.before - 60_000, closeTime: older.before - 1 }]
+  },
+}
+same(
+  await legacyHistoryConnector.fetchCandleHistory!('BTCUSDT', '15m'),
+  [sampleCandle],
+  'two-argument history callers stay valid without an older page request',
+)
+const olderCandle = await pageAwareConnector.fetchCandleHistory!('BTCUSDT', '15m', { before: sampleCandle.openTime, limit: 50 })
+same(olderPageRequests, [{ before: sampleCandle.openTime, limit: 50 }], 'connector receives the optional older boundary and limit')
+equal(olderCandle[0].openTime < sampleCandle.openTime, true, 'older page candle stays strictly older than the requested boundary')
+
 console.log(`PASS: candle series contract checks (${checks} assertions)`)

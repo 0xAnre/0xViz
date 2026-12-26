@@ -4,6 +4,7 @@ import { createCandlesEngine } from './index.ts'
 let checks = 0
 function check(condition: unknown, message: string): asserts condition { if (!condition) throw new Error(`FAIL: ${message}`); checks += 1 }
 function equal(actual: unknown, expected: unknown, message: string): void { check(actual === expected, `${message} (expected ${String(expected)}, got ${String(actual)})`) }
+const same = (actual: unknown, expected: unknown, message: string): void => equal(JSON.stringify(actual), JSON.stringify(expected), message)
 function messageOf(error: unknown): string { return error instanceof Error ? error.message : String(error) }
 interface Deferred<T> { promise: Promise<T>; resolve(value: T): void; reject(error: unknown): void }
 function deferred<T>(): Deferred<T> {
@@ -16,7 +17,9 @@ interface FakeCandleSubscription { instrument: string; timeframe: Timeframe; lis
 class FakeConnector implements Connector {
   readonly identity: ModuleIdentity; readonly availableData: readonly DataCapability[]
   readonly candleSubscriptions: FakeCandleSubscription[] = []; readonly pendingHistory: Deferred<readonly Candle[]>[] = []
-  subscribeAttempts = 0; historyFetches = 0; failNextSubscribe: Error | undefined; failNextHistory: Error | undefined
+  readonly olderRequests: Array<{ instrument: string; timeframe: Timeframe; older?: { before: number; limit: number } }> = []
+  readonly pendingOlder: Deferred<readonly Candle[]>[] = []
+  subscribeAttempts = 0; historyFetches = 0; olderFetches = 0; failNextSubscribe: Error | undefined; failNextHistory: Error | undefined; failNextOlder: Error | undefined
   beforeSubscribeFails: ((listener: CandlesListener) => void) | undefined
   constructor(id: string, instruments: readonly string[] = ['BTCUSDT'], availableData?: readonly DataCapability[]) {
     this.identity = { id, displayName: id, version: '1.0.0', author: 'test' }
@@ -34,14 +37,21 @@ class FakeConnector implements Connector {
     this.candleSubscriptions.push(record)
     return { unsubscribe: () => { record.unsubscribes += 1 } }
   }
-  fetchCandleHistory(_instrument: string, _timeframe: Timeframe): Promise<readonly Candle[]> {
+  fetchCandleHistory(instrument: string, timeframe: Timeframe, older?: { before: number; limit: number }): Promise<readonly Candle[]> {
     this.historyFetches += 1
+    if (older !== undefined) {
+      this.olderFetches += 1; this.olderRequests.push({ instrument, timeframe, older })
+      if (this.failNextOlder) { const error = this.failNextOlder; this.failNextOlder = undefined; throw error }
+      const olderPage = deferred<readonly Candle[]>(); this.pendingOlder.push(olderPage)
+      return olderPage.promise
+    }
     if (this.failNextHistory) { const error = this.failNextHistory; this.failNextHistory = undefined; throw error }
     const request = deferred<readonly Candle[]>(); this.pendingHistory.push(request)
     return request.promise
   }
   resolveHistory(index: number, candles: readonly Candle[]): void { this.pendingHistory[index].resolve(candles) }
   rejectHistory(index: number, error: unknown): void { this.pendingHistory[index].reject(error) }
+  resolveOlder(index: number, candles: readonly Candle[]): void { this.pendingOlder[index].resolve(candles) }
   emitCandle(index: number, candle: Candle): void { this.candleSubscriptions[index].listener.onCandle(candle) }
   emitError(index: number, error: unknown): void { this.candleSubscriptions[index].listener.onError?.(error) }
 }
@@ -229,5 +239,120 @@ const BTC_1M: CandleSeriesRequest = { connectorId: 'fake-a', dataType: 'candles'
   equal(`${connector.subscribeAttempts}/${connector.historyFetches}/${closes(retry.updates[0])}/${first.updates.length}`, '2/2/500/0', 'retry after history failure fetches fresh history while failed consumers stay detached')
   retrySub.unsubscribe()
   equal(connector.candleSubscriptions[1].unsubscribes, 1, 'retry subscription releases upstream once')
+}
+// Older pages merge ahead of the shared window, dedupe by open time and keep live updates.
+{
+  const connector = new FakeConnector('fake-a')
+  const engine = createCandlesEngine([connector])
+  const first = makeConsumer(), second = makeConsumer()
+  const firstSub = engine.subscribeCandles(BTC_1M, first.listener), secondSub = engine.subscribeCandles(BTC_1M, second.listener)
+  connector.resolveHistory(0, [makeCandle(T0 + 2 * MINUTE, 102), makeCandle(T0 + 3 * MINUTE, 103)])
+  await flush()
+  connector.emitCandle(0, makeCandle(T0 + 3 * MINUTE, 303))
+  const pending = engine.loadOlderCandles(BTC_1M, { before: T0 + 2 * MINUTE, limit: 2 })
+  same(
+    connector.olderRequests[0],
+    { instrument: 'BTCUSDT', timeframe: '1m', older: { before: T0 + 2 * MINUTE, limit: 2 } },
+    'older page request forwards the shared series instrument, timeframe, boundary and limit',
+  )
+  connector.resolveOlder(0, [makeCandle(T0 + MINUTE, 101), makeCandle(T0, 100), makeCandle(T0 + 2 * MINUTE, 999), makeCandle(T0 + MINUTE, 111)])
+  same(await pending, { status: 'merged', added: 2 }, 'older page reports how many candles were added ahead of the window')
+  equal(closes(first.updates.at(-1)!), '100,101,102,303', 'older candles prepend sorted, dedupe and keep window and live precedence')
+  equal(first.updates.at(-1) === second.updates.at(-1) && Object.isFrozen(first.updates.at(-1)), true, 'older page republishes one frozen shared series to every consumer')
+  connector.emitCandle(0, makeCandle(T0 + 4 * MINUTE, 104))
+  equal(closes(second.updates.at(-1)!), '100,101,102,303,104', 'live updates keep flowing on the merged window after an older page')
+  firstSub.unsubscribe(); secondSub.unsubscribe()
+}
+// One older request in flight per shared series; later pages resume once it settles.
+{
+  const connector = new FakeConnector('fake-a')
+  const engine = createCandlesEngine([connector])
+  const consumer = makeConsumer()
+  const sub = engine.subscribeCandles(BTC_1M, consumer.listener)
+  connector.resolveHistory(0, [makeCandle(T0 + 2 * MINUTE, 102)])
+  await flush()
+  const firstPage = engine.loadOlderCandles(BTC_1M, { before: T0 + 2 * MINUTE, limit: 1 })
+  same(await engine.loadOlderCandles(BTC_1M, { before: T0 + 2 * MINUTE, limit: 1 }), { status: 'busy', added: 0 }, 'a second older request while one is in flight is refused without another fetch')
+  equal(connector.olderFetches, 1, 'only one older page is in flight per shared series')
+  connector.resolveOlder(0, [makeCandle(T0 + MINUTE, 101)])
+  same(await firstPage, { status: 'merged', added: 1 }, 'in-flight older page merges when it resolves')
+  const nextPage = engine.loadOlderCandles(BTC_1M, { before: T0 + MINUTE, limit: 1 })
+  equal(`${connector.olderFetches}/${connector.olderRequests[1].older?.before}`, `2/${T0 + MINUTE}`, 'the next older page fetches again after the previous one settles')
+  connector.resolveOlder(1, [makeCandle(T0, 100)])
+  same(await nextPage, { status: 'merged', added: 1 }, 'sequential older pages merge one at a time')
+  equal(closes(consumer.updates.at(-1)!), '100,101,102', 'sequential older pages extend the shared window in order')
+  sub.unsubscribe()
+}
+// Empty, clamped and no-progress pages stop paging at the provider horizon without errors.
+{
+  const connector = new FakeConnector('fake-a')
+  const engine = createCandlesEngine([connector])
+  const oneMin = makeConsumer(), fiveMin = makeConsumer()
+  const oneSub = engine.subscribeCandles(BTC_1M, oneMin.listener), fiveSub = engine.subscribeCandles({ ...BTC_1M, timeframe: '5m' }, fiveMin.listener)
+  connector.resolveHistory(0, [makeCandle(T0, 100)]); connector.resolveHistory(1, [makeCandle(T0, 500, { timeframe: '5m' })])
+  await flush()
+  const emptyPage = engine.loadOlderCandles(BTC_1M, { before: T0, limit: 2 })
+  connector.resolveOlder(0, [])
+  same(await emptyPage, { status: 'exhausted', added: 0 }, 'an empty older page stops paging at the provider horizon')
+  equal(oneMin.updates.length, 1, 'an empty older page does not republish or invent candles')
+  same(await engine.loadOlderCandles(BTC_1M, { before: T0, limit: 2 }), { status: 'exhausted', added: 0 }, 'an exhausted series stays exhausted without another request')
+  equal(connector.olderFetches, 1, 'an exhausted series never fetches an older page again')
+  const clampedPage = engine.loadOlderCandles({ ...BTC_1M, timeframe: '5m' }, { before: T0, limit: 2 })
+  connector.resolveOlder(1, [makeCandle(T0, 999, { timeframe: '5m' })])
+  same(await clampedPage, { status: 'exhausted', added: 0 }, 'a clamped page with no new older candle stops paging as no progress')
+  equal(fiveMin.updates.length, 1, 'a no-progress older page does not republish the series')
+  same(await engine.loadOlderCandles({ ...BTC_1M, timeframe: '5m' }, { before: T0, limit: 2 }), { status: 'exhausted', added: 0 }, 'a no-progress series stays exhausted')
+  equal(`${connector.olderFetches}/${fiveMin.errors.length}/${oneMin.errors.length}`, '2/0/0', 'horizon termination stops cleanly without error or extra fetch')
+  oneSub.unsubscribe(); fiveSub.unsubscribe()
+}
+// Stale boundaries, released series and invalid requests never fetch or merge into a replacement stream.
+{
+  const connector = new FakeConnector('fake-a')
+  const engine = createCandlesEngine([connector])
+  same(await engine.loadOlderCandles(BTC_1M, { before: T0, limit: 1 }), { status: 'inactive', added: 0 }, 'older history requires an active shared series')
+  const stale = makeConsumer(), staleSub = engine.subscribeCandles(BTC_1M, stale.listener)
+  equal((await engine.loadOlderCandles(BTC_1M, { before: T0, limit: 1 })).status, 'inactive', 'older history before initial history loads is inactive')
+  connector.resolveHistory(0, [makeCandle(T0 + 2 * MINUTE, 102)])
+  await flush()
+  let invalidRejects = 0
+  for (const older of [{ before: -1, limit: 1 }, { before: 1.5, limit: 1 }, { before: T0, limit: 0 }]) {
+    try { await engine.loadOlderCandles(BTC_1M, older) } catch { invalidRejects += 1 }
+  }
+  equal(`${invalidRejects}/${connector.olderFetches}`, '3/0', 'invalid older page requests reject without fetching')
+  equal((await engine.loadOlderCandles(BTC_1M, { before: T0, limit: 1 })).status, 'stale', 'a boundary older than the window oldest is rejected as stale')
+  const stalePage = engine.loadOlderCandles(BTC_1M, { before: T0 + 2 * MINUTE, limit: 1 })
+  equal(connector.olderFetches, 1, 'a valid boundary starts one older fetch')
+  staleSub.unsubscribe()
+  const fresh = makeConsumer()
+  const freshSub = engine.subscribeCandles(BTC_1M, fresh.listener)
+  connector.resolveHistory(1, [makeCandle(T0 + 5 * MINUTE, 505)])
+  await flush()
+  connector.resolveOlder(0, [makeCandle(T0, 100)])
+  same(await stalePage, { status: 'stale', added: 0 }, 'an older page that resolves after its series is released is ignored as stale')
+  equal(`${closes(fresh.updates.at(-1)!)}/${fresh.updates.length}/${stale.updates.length}/${connector.olderRequests.length}`, '505/1/1/1', 'the replacement stream keeps its own history and the released consumer gets nothing')
+  freshSub.unsubscribe()
+  equal((await engine.loadOlderCandles(BTC_1M, { before: T0 + 5 * MINUTE, limit: 1 })).status, 'inactive', 'released series leave older history inactive')
+}
+// Older page failures reject, report to attached consumers and stay retryable without synthetic candles.
+{
+  const connector = new FakeConnector('fake-a')
+  const engine = createCandlesEngine([connector])
+  const first = makeConsumer(), second = makeConsumer()
+  const firstSub = engine.subscribeCandles(BTC_1M, first.listener), secondSub = engine.subscribeCandles(BTC_1M, second.listener)
+  connector.resolveHistory(0, [makeCandle(T0 + MINUTE, 101)])
+  await flush()
+  const failure = new Error('older page failed')
+  connector.failNextOlder = failure
+  let caught: unknown
+  try { await engine.loadOlderCandles(BTC_1M, { before: T0 + MINUTE, limit: 1 }) } catch (error) { caught = error }
+  equal(`${caught === failure}/${first.errors[0] === failure}/${second.errors[0] === failure}`, 'true/true/true', 'an older page failure rejects the call and reports to every attached consumer')
+  equal(`${closes(first.updates.at(-1)!)}/${first.updates.length}`, '101/1', 'a failed older page adds no synthetic candle or republish')
+  const retry = engine.loadOlderCandles(BTC_1M, { before: T0 + MINUTE, limit: 1 })
+  equal(`${connector.olderFetches}/${connector.pendingOlder.length}`, '2/1', 'a failed older page releases the in-flight slot for retry')
+  connector.resolveOlder(0, [makeCandle(T0, 100)])
+  same(await retry, { status: 'merged', added: 1 }, 'retrying after an older page failure merges the page')
+  connector.emitCandle(0, makeCandle(T0 + 2 * MINUTE, 102))
+  equal(closes(second.updates.at(-1)!), '100,101,102', 'live updates and subscribers survive an older page failure')
+  firstSub.unsubscribe(); secondSub.unsubscribe()
 }
 console.log(`PASS: candles engine checks (${checks} assertions)`)
