@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import type { Tool, ToolViewProps } from '../../contracts/index.ts'
 import { moduleRegistry } from '../../app/modules.ts'
+import { useWidgetRuntime, type WidgetRuntimePatch } from '../../container/widgetRuntime.ts'
+import type { WidgetConfig } from '../../workspace/core/model.ts'
 import { connectorEngines } from '../chart/connectorRuntime.ts'
 import { KpiCard } from '../../ui/visualizations/KpiCard.tsx'
 import type { SparklineVariant } from '../../ui/visualizations/sparklineGeometry.ts'
@@ -15,27 +17,88 @@ import {
 /** One shared multi-connector Trades engine (Binance USD-M, Hyperliquid, Lighter) shared by the KPI Card and Trades Table; lazy-CCXT connectors open no exchange connection until the first selection. */
 export const tradesEngine = connectorEngines.trades
 
-interface KpiWidgetState { readonly selection: KpiCardSelection; readonly variant: SparklineVariant }
+export interface KpiWidgetState { readonly selection: KpiCardSelection; readonly variant: SparklineVariant }
 const EMPTY_WIDGET_STATE: KpiWidgetState = Object.freeze({ selection: EMPTY_KPI_CARD_SELECTION, variant: DEFAULT_SPARKLINE_VARIANT })
 const widgetStates = new Map<string, KpiWidgetState>()
 const widgetListeners = new Map<string, Set<() => void>>()
+const instanceSeeds = new Map<string, string>()
+const instanceRefs = new Map<string, number>()
+const kpiSeedKey = (widget: WidgetConfig | undefined): string => JSON.stringify(widget ? [widget.toolId, widget.connectorId ?? null, widget.instrument ?? null, widget.dataType ?? null, widget.settings.value ?? null, widget.settings.sparklineVariant ?? null] : null)
 
 function writeWidgetState(instanceId: string, state: KpiWidgetState): void {
   widgetStates.set(instanceId, state)
   for (const listener of widgetListeners.get(instanceId) ?? []) listener()
 }
+const kpiOptionEnabled = (options: readonly KpiOption[], value: string): boolean => options.some((option) => option.value === value && !option.disabled)
+/** Restores a persisted KPI Card WidgetConfig once through existing menu/option compatibility validation; invalid state falls back to empty/defaults. */
+export function hydrateKpiWidgetState(widget: WidgetConfig | undefined): KpiWidgetState {
+  if (!widget || widget.toolId !== KPI_CARD_ID) return EMPTY_WIDGET_STATE
+  let selection = EMPTY_KPI_CARD_SELECTION
+  const { connectorId, instrument, dataType } = widget
+  if (connectorId && kpiOptionEnabled(kpiConnectorOptions(moduleRegistry), connectorId)) {
+    selection = applyKpiSelection(selection, 'connectorId', connectorId)
+    if (instrument && kpiOptionEnabled(kpiInstrumentOptions(moduleRegistry, connectorId), instrument)) {
+      selection = applyKpiSelection(selection, 'instrument', instrument)
+      if (dataType && kpiOptionEnabled(kpiDataTypeOptions(moduleRegistry, connectorId, instrument), dataType)) {
+        selection = applyKpiSelection(selection, 'dataType', dataType)
+        const value = widget.settings.value
+        if (typeof value === 'string' && kpiOptionEnabled(kpiValueOptions(kpiMenuAvailability(selection)), value)) selection = applyKpiSelection(selection, 'value', value)
+      }
+    }
+  }
+  const persistedVariant = widget.settings.sparklineVariant
+  return { selection, variant: parseSparklineVariant(typeof persistedVariant === 'string' ? persistedVariant : undefined) }
+}
+/** Persisted runtime patch for user KPI changes; cleared optional selections emit explicit null deletions so canonical WidgetConfig storage omits them. */
+export function kpiWidgetRuntimePatch(state: KpiWidgetState): WidgetRuntimePatch {
+  const { selection, variant } = state
+  return {
+    connectorId: selection.connectorId || null,
+    instrument: selection.instrument || null,
+    dataType: selection.dataType || null,
+    settings: { value: selection.value, sparklineVariant: variant },
+  }
+}
+/** Hydrates a logical KPI instance when it has no state or its persisted seed changed (new mount, remount or imported config). */
+export function ensureKpiWidgetState(instanceId: string, widget: WidgetConfig | undefined): void {
+  const seed = kpiSeedKey(widget)
+  if (instanceSeeds.get(instanceId) === seed) return
+  instanceSeeds.set(instanceId, seed)
+  widgetStates.set(instanceId, hydrateKpiWidgetState(widget))
+}
+export function retainKpiWidgetInstance(instanceId: string): void {
+  instanceRefs.set(instanceId, (instanceRefs.get(instanceId) ?? 0) + 1)
+}
+/** Releases one mounted consumer (Header or Body); the final release clears cached state and seed so same-ID remounts rehydrate. */
+export function releaseKpiWidgetInstance(instanceId: string): void {
+  const remaining = (instanceRefs.get(instanceId) ?? 1) - 1
+  if (remaining > 0) { instanceRefs.set(instanceId, remaining); return }
+  instanceRefs.delete(instanceId); widgetStates.delete(instanceId); instanceSeeds.delete(instanceId)
+}
+export function updateKpiWidgetState(instanceId: string, change: (current: KpiWidgetState) => KpiWidgetState): KpiWidgetState {
+  const next = change(widgetStates.get(instanceId) ?? EMPTY_WIDGET_STATE)
+  writeWidgetState(instanceId, next)
+  return next
+}
 
 /** Per-Container selection and Sparkline variant shared by the Tool Header controls and Body. */
 function useKpiWidgetState(instanceId: string) {
+  const { widget, update: persistWidget } = useWidgetRuntime()
+  ensureKpiWidgetState(instanceId, widget)
   const subscribe = useCallback((listener: () => void) => {
     const listeners = widgetListeners.get(instanceId) ?? new Set<() => void>()
     listeners.add(listener); widgetListeners.set(instanceId, listeners)
     return () => { listeners.delete(listener); if (listeners.size === 0) widgetListeners.delete(instanceId) }
   }, [instanceId])
-  const state = useSyncExternalStore(subscribe, () => widgetStates.get(instanceId) ?? EMPTY_WIDGET_STATE, () => EMPTY_WIDGET_STATE)
-  const update = useCallback((change: (current: KpiWidgetState) => KpiWidgetState) => {
-    writeWidgetState(instanceId, change(widgetStates.get(instanceId) ?? EMPTY_WIDGET_STATE))
+  useEffect(() => {
+    retainKpiWidgetInstance(instanceId)
+    ensureKpiWidgetState(instanceId, widget)
+    return () => releaseKpiWidgetInstance(instanceId)
   }, [instanceId])
+  const state = useSyncExternalStore(subscribe, () => widgetStates.get(instanceId) ?? EMPTY_WIDGET_STATE, () => widgetStates.get(instanceId) ?? EMPTY_WIDGET_STATE)
+  const update = useCallback((change: (current: KpiWidgetState) => KpiWidgetState) => {
+    persistWidget(kpiWidgetRuntimePatch(updateKpiWidgetState(instanceId, change)))
+  }, [instanceId, persistWidget])
   return [state, update] as const
 }
 

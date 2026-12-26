@@ -10,11 +10,11 @@ import { createContext, useContext } from 'react'
 import type { Tool } from '@/contracts/index.ts'
 import type { JsonObject, ModuleRequirement, WidgetConfig } from '@/workspace/core'
 
-/** Selection/settings patch merged into the Container's persisted WidgetConfig. */
+/** Selection/settings patch merged into the Container's persisted WidgetConfig; `null` clears an optional selection field while `undefined` preserves it. */
 export interface WidgetRuntimePatch {
-  readonly connectorId?: string
-  readonly dataType?: string
-  readonly instrument?: string
+  readonly connectorId?: string | null
+  readonly dataType?: string | null
+  readonly instrument?: string | null
   /** Shallow-merged into `WidgetConfig.settings` so unrelated saved settings are preserved. */
   readonly settings?: JsonObject
   /** Replaces the required module list when supplied; otherwise existing/default requirements stay. */
@@ -56,10 +56,11 @@ export function widgetRuntimeIdentity(containerId: string, tool: Tool | undefine
 }
 
 /**
- * Pure merge used by the host persistence callback. Existing selection fields, unrelated settings
- * and modules are preserved unless a patch explicitly replaces them; without a current config,
- * supplied identity metadata creates a valid minimal WidgetConfig. Returns undefined when neither
- * a current config nor identity exists.
+ * Pure merge used by the host persistence callback. Omitted selection fields, unrelated settings
+ * and modules are preserved unless a patch explicitly replaces them; `null` (or an empty string)
+ * deletes an optional selection field so cleared choices stay cleared and serialized storage omits
+ * them. Without a current config, supplied identity metadata creates a valid minimal WidgetConfig.
+ * Returns undefined when neither a current config nor identity exists.
  */
 export function applyWidgetRuntimePatch(
   current: WidgetConfig | undefined,
@@ -73,9 +74,11 @@ export function applyWidgetRuntimePatch(
     settings: {},
     requiredModules: identity!.requiredModules,
   }
-  const connectorId = patch.connectorId ?? base.connectorId
-  const dataType = patch.dataType ?? base.dataType
-  const instrument = patch.instrument ?? base.instrument
+  const mergeOptional = (value: string | null | undefined, existing: string | undefined): string | undefined =>
+    value === undefined ? existing : value === null || value.trim() === '' ? undefined : value
+  const connectorId = mergeOptional(patch.connectorId, base.connectorId)
+  const dataType = mergeOptional(patch.dataType, base.dataType)
+  const instrument = mergeOptional(patch.instrument, base.instrument)
   return {
     containerId: base.containerId,
     toolId: base.toolId,
