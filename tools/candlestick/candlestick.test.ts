@@ -8,10 +8,11 @@ import { analysisMenuOptions } from '../chart/chartHost.ts'
 import { CHART_ANALYSIS_MODULES } from '../chart/analysisModules.ts'
 import { CHART_LAYER_MODULES, createChartLayerAttachment, createChartLayerRuntime } from '../chart/layerRuntime.ts'
 import { BTC_CANDLESTICK_CHART_PRESET, BTC_VWAP_WORKSPACE_PRESET } from '../../workspace/presets/model.ts'
+import { applyWidgetRuntimePatch } from '../../container/widgetRuntime.ts'
 import {
   CANDLESTICK_CHART_ID, CANDLESTICK_CHART_SUPPORTED_DATA, DEFAULT_CHART_SELECTION, EMPTY_SELECTION, alphaColor, applySelection, chartColors, chartConnectorOptions,
   chartInstrumentOptions, chartLayerSources, chartSelectionFromConfig, chartSelectionPatch, chartWidgetSignature, compatibleConnectors, createChartInstanceStore,
-  createIndicatorLayer, cssColorToRgb, defaultChartSelection, instrumentLabel, instrumentsFor, menuAvailability, restorableChartLayerSources, restoreChartLayers,
+  createIndicatorLayer, cssColorToRgb, defaultChartSelection, instrumentLabel, instrumentsFor, menuAvailability, persistableSelectionPatch, restorableChartLayerSources, restoreChartLayers,
   selectionRequest, serializeChartLayers, toChartCandles,
 } from './chartModel.ts'
 
@@ -179,6 +180,19 @@ same(lifecycleStore.reconcile('preset-btc-vwap-5', { ...fifthChartWidget, settin
 same(lifecycleStore.reconcile('preset-btc-vwap-5', { ...fifthChartWidget, settings: { ...fifthChartWidget.settings, timeframe: '5m', layers: fifthCurrentLayers } }, fifthCurrentLayers), { selectionChanged: false, rehydrateLayers: false }, 'own persisted layer write does not trigger hydration loops')
 lifecycleStore.release('preset-btc-vwap-5', readded)
 check(lifecycleStore.get('preset-btc-vwap-5') === undefined, 'released logical mount leaves no stale cache')
+// Exchange/Symbol/Timeframe changes and clears stay in memory; only complete selections persist.
+const partialLayers = serializeChartLayers(restoreChartLayers(fifthChartWidget.settings.layers, layerOptions)), partialStore = createChartInstanceStore(moduleRegistry), partialState = partialStore.acquire('preset-btc-vwap-5', fifthChartWidget)
+const exchangePartial = applySelection(partialState.selection, 'connectorId', 'hyperliquid'); partialState.selection = exchangePartial
+check(persistableSelectionPatch(exchangePartial) === undefined && fifthChartWidget.connectorId === 'binance-usdm' && fifthChartWidget.instrument === 'BTCUSDT' && fifthChartWidget.settings.timeframe === '1d', 'starting an Exchange change yields no persistence patch and leaves the persisted WidgetConfig complete')
+same(partialStore.reconcile('preset-btc-vwap-5', fifthChartWidget, partialLayers), { selectionChanged: false, rehydrateLayers: false }, 'reconciliation against the unchanged persisted config keeps the partial Exchange selection')
+same([partialState.selection.connectorId, partialState.selection.instrument, partialState.selection.timeframe], ['hyperliquid', '', ''], 'partial Exchange change stays visible in memory after Symbol/Timeframe reset')
+const completeNext = applySelection(applySelection(exchangePartial, 'instrument', 'BTCUSDT'), 'timeframe', '15m'), completePatch = persistableSelectionPatch(completeNext)!
+check(completePatch !== undefined, 'completed Exchange/Symbol/Timeframe selection yields a persistence patch')
+const completeWidget = applyWidgetRuntimePatch(fifthChartWidget, completePatch)!; check(completeWidget.connectorId === 'hyperliquid' && completeWidget.instrument === 'BTCUSDT' && completeWidget.settings.timeframe === '15m', 'completed selection merges into a consistent persisted WidgetConfig')
+partialState.selection = completeNext; same(partialStore.reconcile('preset-btc-vwap-5', completeWidget, partialLayers), { selectionChanged: false, rehydrateLayers: false }, 'own completed selection write does not snap or rehydrate the selection')
+check([applySelection(completeNext, 'connectorId', ''), applySelection(completeNext, 'instrument', ''), applySelection(completeNext, 'timeframe', '')].every((selection) => persistableSelectionPatch(selection) === undefined), 'clearing Exchange, Symbol or Timeframe never persists a partial selection')
+partialState.selection = applySelection(completeNext, 'timeframe', ''); same(partialStore.reconcile('preset-btc-vwap-5', completeWidget, partialLayers), { selectionChanged: false, rehydrateLayers: false }, 'cleared Timeframe stays visible in memory instead of snapping to the persisted selection')
+same(partialStore.reconcile('preset-btc-vwap-5', BTC_CANDLESTICK_CHART_PRESET.widget, partialLayers), { selectionChanged: true, rehydrateLayers: true }, 'external same-ID config change still rehydrates over a partial in-memory selection'); eq(partialState.selection.timeframe, '1h', 'external config change replaces partial selection with the new persisted timeframe')
 const lighterLayers = [{ id: 'aggregated-liquidations', moduleId: 'aggregated-liquidations', placement: 'pane', settings: { intervalMs: 86400000 }, visible: true, paneOrder: 1, source: { connectorId: 'lighter', dataType: 'liquidations', instrument: 'BTCUSDT' } }]
 const replaySources = restorableChartLayerSources(lighterLayers, layerOptions)
 same([replaySources.liquidations, chartLayerSources(restoreChartLayers(lighterLayers, layerOptions)).liquidations], [{ connectorId: 'lighter', dataType: 'liquidations', instrument: 'BTCUSDT' }, { connectorId: 'lighter', dataType: 'liquidations', instrument: 'BTCUSDT' }], 'persisted non-default preset source survives config and layer restoration')
@@ -198,7 +212,7 @@ check(toolSource.includes("import('lightweight-charts')"), 'Lightweight Charts i
 check(!/(?:from|import\()\s*['"]ccxt/i.test(toolSource), 'chart Tool has no CCXT import')
 check(toolSource.includes('createIndicatorLayer(') && toolSource.includes('chartIndicatorRuntime.subscribe('), 'chart Tool adds indicator layers and wires the shared indicator runtime')
 check(toolSource.includes('chartConnectorOptions(') && toolSource.includes('chartInstrumentOptions(') && toolSource.includes('chartIndicatorRuntime.candles'), 'chart Tool builds metadata Connector/Symbol options and reuses the shared candle engine')
-check(toolSource.includes('useWidgetRuntime()') && toolSource.includes('chartSelectionFromConfig(') && toolSource.includes('restoreChartLayers(') && toolSource.includes('serializeChartLayers('), 'chart Tool hydrates defaults/presets and persists selection/layers through the widget runtime bridge')
+check(toolSource.includes('useWidgetRuntime()') && toolSource.includes('chartSelectionFromConfig(') && toolSource.includes('restoreChartLayers(') && toolSource.includes('serializeChartLayers(') && toolSource.includes('persistableSelectionPatch(') && !/runtime\.update\(chartSelectionPatch\(/.test(toolSource), 'chart Tool hydrates defaults/presets and persists only complete selections/layers through the widget runtime bridge')
 check(toolSource.includes('createChartInstanceStore(') && toolSource.includes('chartWidgetSignature(') && toolSource.includes('chartStore.ensure(') && toolSource.includes('chartStore.acquire(') && toolSource.includes('chartStore.release('), 'chart Tool scopes selection and layer caches to logical mounts and the current WidgetConfig signature')
 check(toolSource.includes('chartStore.reconcile(') && toolSource.includes('notifySelection(instanceId)'), 'chart Tool reconciles same-ID config changes and keeps Header/Body selection consistent')
 check(toolSource.includes('restorableChartLayerSources(') && toolSource.includes('chartLayerSources(') && /chartLayerRuntime\.createSession\(\)[\s\S]{0,500}restorableChartLayerSources\(/.test(toolSource), 'chart Tool restores persisted layer sources whenever a layer session is created, independent of layer hydration')

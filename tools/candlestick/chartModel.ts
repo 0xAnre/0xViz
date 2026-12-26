@@ -112,6 +112,9 @@ export function chartSelectionPatch(selection: ChartSelection): ChartSelectionPa
     settings: { timeframe: selection.timeframe },
   }
 }
+/** Persists only complete selections so mid-selection Exchange/Symbol/Timeframe states stay in memory instead of writing an inconsistent WidgetConfig. */
+export const persistableSelectionPatch = (selection: ChartSelection): ChartSelectionPatch | undefined =>
+  selectionRequest(selection) === undefined ? undefined : chartSelectionPatch(selection)
 export interface ChartLayerSourceConfig { readonly connectorId: string; readonly dataType: string; readonly instrument: string }
 export interface ChartLayerSpec {
   readonly id?: string; readonly moduleId: string; readonly placement: ChartPlacement; readonly settings: AnalysisSettings

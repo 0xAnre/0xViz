@@ -21,7 +21,7 @@ import { attachChartDrawingRuntime, DRAWING_STATUS_LABELS, type ChartDrawingRunt
 import { drawingSettingControls } from '../drawings/settings.ts'
 import {
   CANDLESTICK_CHART_ID, CANDLESTICK_CHART_SUPPORTED_DATA, EMPTY_SELECTION, applySelection, chartColors, chartConnectorOptions, chartInstrumentOptions, chartLayerSources, chartSelectionFromConfig,
-  chartSelectionPatch, chartWidgetSignature, createChartInstanceStore, createIndicatorLayer, menuAvailability, restorableChartLayerSources, restoreChartLayers, selectionRequest, serializeChartLayers, toChartCandles,
+  chartWidgetSignature, createChartInstanceStore, createIndicatorLayer, menuAvailability, persistableSelectionPatch, restorableChartLayerSources, restoreChartLayers, selectionRequest, serializeChartLayers, toChartCandles,
   type ChartAppearanceOverrides, type ChartColors, type ChartLayerSourceConfig, type ChartLayerSourceSet, type SelectionField,
 } from './chartModel.ts'
 import { useWidgetRuntime } from '../../container/widgetRuntime.ts'
@@ -66,7 +66,8 @@ function useChartSelection(instanceId: string) {
     const next = applySelection(state?.selection ?? chartSelectionFromConfig(runtime.widget, moduleRegistry), field, value)
     if (state) state.selection = next
     notifySelection(instanceId)
-    runtime.update(chartSelectionPatch(next))
+    const patch = persistableSelectionPatch(next)
+    if (patch) runtime.update(patch)
   }, [instanceId, runtime])
   return [selection, update] as const
 }
