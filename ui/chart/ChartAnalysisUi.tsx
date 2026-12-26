@@ -147,9 +147,9 @@ function DrawingSettingField({ item, control, onSetting }: { item: DrawingSurfac
     </label>
   )
 }
-/** Generic per-chart drawing surface: active tool, created drawings, selection, visibility, lock, settings, delete and reset. Hidden while empty and idle so it never covers the plot. */
+/** Generic per-chart drawing surface: active tool, created drawings, selection, visibility, lock, settings, delete and reset. Hidden whenever there are no drawings, no active tool/pending anchors and no error, even if a reset left a status message, so it never covers the plot. */
 export function DrawingSurface({ items, activeToolId, activeToolLabel, pendingAnchors = 0, status = 'idle', statusLabel, statusMessage, persistedCount, onSelect, onToggle, onLock, onSetting, onDelete, onCancelTool, onReset }: DrawingSurfaceProps) {
-  if (items.length === 0 && activeToolId === '' && status !== 'error' && !statusMessage) return null
+  if (items.length === 0 && activeToolId === '' && pendingAnchors === 0 && status !== 'error') return null
   return (
     <aside aria-label="Chart drawings" data-chart-drawings="" data-drawing-active-tool={activeToolId} data-drawing-status={status} className={`absolute bottom-1 left-1 z-10 max-h-[40%] max-w-[min(26rem,70%)] ${HUD_CLASS}`}>
       <div className="flex min-w-0 flex-wrap items-center gap-1">

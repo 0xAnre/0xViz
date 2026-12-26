@@ -242,7 +242,9 @@ check(uiSource.includes("from '../primitives/dropdown-menu'") && uiSource.includ
 check(uiSource.includes('data-chart-wallet-trigger=') && uiSource.includes('<PopoverContent') && uiSource.includes('size="icon-sm"') && uiSource.includes('data-chart-wallet-popover='), 'wallet control renders a compact 24px icon trigger with a portaled popover')
 check(uiSource.includes('ICON_TRIGGER_CLASS') && uiSource.includes('@min-[31.5rem]') && uiSource.includes('compactLabel ?? fullText'), 'ChartMenu switches between the narrow 24px icon trigger and the labelled 0xDeck trigger inside container queries')
 check(uiSource.includes('DropdownMenuLabel') && uiSource.includes('option.group && option.group !== options[index - 1]?.group'), 'grouped menu options render a labelled section so merged Layers stay discoverable inside Indicators')
-check(uiSource.includes("if (items.length === 0 && activeToolId === '' && status !== 'error' && !statusMessage) return null") && uiSource.includes('rounded-lg bg-popover') && uiSource.includes('text-xs/relaxed text-popover-foreground'), 'empty idle drawing HUD stays hidden and both HUDs use compact 12px popover chrome')
+const drawingGuard = uiSource.match(/if \(items\.length === 0[^\n]*return null/)?.[0] ?? ''
+check(drawingGuard.includes("items.length === 0 && activeToolId === '' && pendingAnchors === 0 && status !== 'error'") && !drawingGuard.includes('statusMessage'), 'empty idle drawing HUD after Reset stays hidden even when reset leaves a status message over the plot')
+check(uiSource.includes('rounded-lg bg-popover') && uiSource.includes('text-xs/relaxed text-popover-foreground'), 'both chart HUDs use compact 12px popover chrome')
 const modulesSource = readFileSync(new URL('../../app/modules.ts', import.meta.url), 'utf8')
 check(!modulesSource.includes('lightweight-charts') && !modulesSource.includes('CandlestickChartTool'), 'menu metadata loads no chart implementation or library')
 console.log(`PASS: candlestick chart checks (${checks} assertions)`)
