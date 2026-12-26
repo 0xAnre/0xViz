@@ -19,11 +19,11 @@ export const CONTAINER_CLOSE_CLASS = 'container-close'
 /** Tools hosted by Container; Canvas's manual Tool choice creates a Container titled with the Tool's display name. */
 export const HOSTED_TOOLS: readonly Tool[] = [TradesTableTool, KpiCardTool, CandlestickChartTool, LiquidationsTableTool]
 /**
- * Tools whose static visual Header title stays hidden, matching 0xDeck's BTC Perpetual Chart
- * header policy: the chart header controls carry identity while the section `aria-label` and
- * the close button accessible name keep the Container title.
+ * Tools whose static visual Header title stays hidden: their header menus/controls carry
+ * identity while the section `aria-label` and the close button accessible name keep the
+ * Container title. Plain Containers that do not resolve to a hosted Tool keep their title.
  */
-export const HIDDEN_HEADER_TITLE_TOOL_IDS: readonly string[] = ['candlestick-chart']
+export const HIDDEN_HEADER_TITLE_TOOL_IDS: readonly string[] = ['trades-table', 'kpi-card', 'candlestick-chart', 'liquidations-table']
 
 export interface ContainerProps {
   id: string
@@ -53,6 +53,7 @@ export function Container({ id, title, onClose, onInteract, requirements, widget
   // Tool display names, or preset Container titles ending with the display name (`BTC Liquidations Table`, `BTC VWAP 15m · Candlestick Chart`).
   const tool = HOSTED_TOOLS.find((candidate) => title === candidate.identity.displayName || title === candidate.identity.id || title.endsWith(` ${candidate.identity.displayName}`))
   const ToolHeader = tool?.header, ToolBody = tool?.body
+  // A hosted Tool's controls start at the header's left edge: no leading title slot, gap or max-width reservation.
   const showHeaderTitle = !tool || !HIDDEN_HEADER_TITLE_TOOL_IDS.includes(tool.identity.id)
   const identity = useMemo(() => widgetRuntimeIdentity(id, tool), [id, tool])
   const runtime = useMemo(() => ({ widget, update: (patch: WidgetRuntimePatch) => onWidgetUpdate?.(patch, identity) }), [widget, onWidgetUpdate, identity])
@@ -68,7 +69,7 @@ export function Container({ id, title, onClose, onInteract, requirements, widget
         <header
           className={`${CONTAINER_DRAG_HANDLE_CLASS} flex shrink-0 cursor-grab items-center gap-1.5 px-2 pb-1 pt-1.5 active:cursor-grabbing`}
         >
-          {showHeaderTitle && <h2 title={title} className={`min-w-0 ${ToolHeader ? 'max-w-[24%]' : 'max-w-[30%]'} shrink truncate font-heading text-xs font-semibold`}>{title}</h2>}
+          {showHeaderTitle && <h2 title={title} className="min-w-0 max-w-[30%] shrink truncate font-heading text-xs font-semibold">{title}</h2>}
           {ToolHeader && <div className="flex min-w-0 flex-1 items-center"><ToolHeader instanceId={id} /></div>}
           <div className="ml-auto shrink-0">
             <Button
