@@ -3,6 +3,7 @@ import type { Tool, ToolViewProps } from '../../contracts/index.ts'
 import { moduleRegistry } from '../../app/modules.ts'
 import { useWidgetRuntime, type WidgetRuntimePatch } from '../../container/widgetRuntime.ts'
 import type { WidgetConfig } from '../../workspace/core/model.ts'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../ui/primitives/select.tsx'
 import { TradesTable } from '../../ui/trades-table/TradesTable.tsx'
 import { tradesEngine } from '../kpi-card/KpiCardTool.tsx'
 import {
@@ -92,15 +93,26 @@ function useTradesTableWidgetState(instanceId: string) {
   }, [instanceId, persistWidget])
   return [state, update] as const
 }
-const MENU_CLASS = 'h-5 max-w-[8.5rem] min-w-0 rounded-sm border border-border bg-popover px-1 text-[0.65rem] text-popover-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-40'
+const SELECT_TRIGGER_CLASS = 'w-[5.25rem] shrink-0 px-1.5'
+const selectLabel = (value: string, placeholder: string, options: readonly TradesTableOption[]): string =>
+  value ? options.find((option) => option.value === value)?.label ?? value : placeholder
 const STATUS_DOTS: Readonly<Record<TradesTableStatus, string>> = { empty: 'bg-muted-foreground', loading: 'bg-chart-2', live: 'bg-up', error: 'bg-down' }
 const stopDrag = (event: { stopPropagation(): void }): void => event.stopPropagation()
 function TradesTableSelect({ menu, label, value, disabled, onChange, options, placeholder, title }: { menu: string; label: string; value: string; disabled?: boolean; onChange: (value: string) => void; options: readonly TradesTableOption[]; placeholder?: string; title?: string }) {
+  const resolvedPlaceholder = placeholder ?? label
   return (
-    <select aria-label={label} data-trades-table-menu={menu} title={title ?? label} className={MENU_CLASS} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)}>
-      {placeholder !== undefined && <option value="">{placeholder}</option>}
-      {options.map((option) => <option key={option.value} value={option.value} disabled={option.disabled} title={option.reason}>{option.disabled ? `${option.label} — ${option.reason}` : option.label}</option>)}
-    </select>
+    <Select value={value} disabled={disabled} onValueChange={onChange}>
+      <SelectTrigger aria-label={label} data-trades-table-menu={menu} title={title ?? label} size="sm" className={SELECT_TRIGGER_CLASS}>
+        <SelectValue placeholder={resolvedPlaceholder}>{selectLabel(value, resolvedPlaceholder, options)}</SelectValue>
+      </SelectTrigger>
+      <SelectContent position="popper" align="start" sideOffset={4} className="z-[200] max-h-48">
+        {options.map((option) => (
+          <SelectItem key={option.value} value={option.value} disabled={option.disabled} title={option.reason}>
+            {option.disabled ? `${option.label} — ${option.reason}` : option.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   )
 }
 export function TradesTableHeader({ instanceId }: ToolViewProps) {
@@ -140,7 +152,7 @@ export function TradesTableBody({ instanceId }: ToolViewProps) {
     <div data-trades-table-tool="" data-trades-table-status={status} data-trades-table-rows={String(rows.length)} data-trades-table-instrument={selection.instrument} className="flex h-full min-h-0 flex-col gap-1">
       {viewRows.length > 0 && <TradesTable rows={viewRows} label={`Latest live ${selection.instrument || 'Trades'} Trades`} />}
       {message && <p data-trades-table-message="" role="status" className="rounded-sm bg-muted/60 px-2 py-1 text-xs text-muted-foreground">{message}</p>}
-      <footer className="flex shrink-0 items-center justify-between gap-2 text-[0.6rem] leading-tight text-muted-foreground">
+      <footer className="flex shrink-0 items-center justify-between gap-2 text-xs leading-tight text-muted-foreground">
         <span data-trades-table-status-label="" role="status" className="inline-flex items-center gap-1">
           <span aria-hidden="true" className={`inline-block size-1.5 rounded-full ${STATUS_DOTS[status]}`} />
           {TRADES_TABLE_STATUS_LABELS[status]}{status === 'error' && tableState.message ? `: ${tableState.message}` : ''}
