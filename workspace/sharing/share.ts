@@ -27,6 +27,7 @@ const EXECUTABLE_KEY = /^(?:code|source[-_]?code|program|eval|handler|function|e
 const SCRIPT_KEY = /^scripts?|scripts?$|inline[-_]?scripts?/i
 const HANDLER_KEY = /^on[a-z]+$/i
 const NON_HANDLER_ON = /^(?:only|once|onto|onion|online|onboarding)|^one$/i
+const CAMEL_SAFE_ON = /^on[a-z]+[A-Z]/
 const MARKET_KEY = /^(candles?|klines?|trades?|ohlcv|orderbook|quotes?|ticks?|bars?|series|prices?|history|market.*|payload|points|bids|asks)$/i
 const WALLET_KEY = /wallet|address/i
 const SECRET_VALUE = /\b(?:(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}|(?:sk|pk|rk|ghp|gho|ghu|ghs|ghr|glpat|xox[baprs])[-_][A-Za-z0-9_-]{8,}|AKIA[0-9A-Z]{16})\b|-----BEGIN [A-Z ]*PRIVATE KEY-----|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/i
@@ -38,9 +39,12 @@ const EXECUTABLE_VALUE = new RegExp([
   '\\b(?:document|window|globalThis|navigator|localStorage|sessionStorage|process)\\.[A-Za-z_$]', '\\bconsole\\.[A-Za-z_$]',
   '\\b(?:const|let|var)\\s+[A-Za-z_$][\\w$]*\\s*=', '(?:^|[;{}])\\s*[A-Za-z_$][\\w$]*\\s*(?:[+\\-*/]?=)\\s*[^=]', '\\breturn\\s+[^;]+;',
   "\\breturn\\s+(?:true\\b|false\\b|null\\b|undefined\\b|[0-9\"'`\\[{])", '\\bthrow\\s+(?:new\\s+)?[A-Za-z_$]',
+  '\\b(?:document|window|globalThis|global|navigator|localStorage|sessionStorage|process|console|self|top|parent|frames|this)\\s*\\[\\s*[\'\"`]',
+  '\\[\\s*[\'\"`](?:alert|confirm|prompt|setTimeout|setInterval|requestAnimationFrame|queueMicrotask|execScript|Function|eval|fetch|XMLHttpRequest|WebSocket|sendBeacon|importScripts|require|import)[\'\"`]\\s*\\]\\s*\\(',
+  '\\[\\s*[\'\"`][^\'\"`\\r\\n]{1,64}[\'\"`]\\s*\\]\\s*(?:[+\\-*/]?=)',
 ].join('|'), 'i')
 const EMAIL_VALUE = /[^\s@]+@[^\s@]+\.[a-z]{2,}/i
-const PHONE_VALUE = /\+\d[\d().\s-]{5,}\d|\b(?:\(\d{2,4}\)|\d{2,4})[\s.-]\d{3,4}[\s.-]\d{3,4}\b|\b\d{3}[\s.-]\d{4}\b|\b\d{10,15}\b/
+const PHONE_VALUE = /\+\d[\d().\s-]{5,}\d|\b(?:\(\d{2,4}\)|\d{2,4})[\s.-]\d{3,4}[\s.-]\d{3,4}\b|\b\d{3}[\s-]\d{4}\b|\b\d{10,15}\b/
 const STREET_VALUE = /\b\d{1,6}[A-Za-z]?\s+(?:[A-Za-z][A-Za-z.'-]*\s+){1,4}(?:street|st|avenue|ave|road|rd|lane|ln|drive|dr|boulevard|blvd|court|ct|way|terrace|ter|circle|cir|place|pl|parkway|pkwy|highway|hwy)(?:\b|\.)/i
 const PERSONAL_LABEL_VALUE = /\b(?:my\s+name\s+is|name|full[-_ ]?name|first[-_ ]?name|last[-_ ]?name|contact|owner|author)\s*[:=]\s*[A-Za-z]/i
 const PERSONAL_SALUTATION = /\b(?:mr|mrs|ms|miss|dr|prof)\.?\s+[A-Z][a-z]+/i
@@ -48,18 +52,17 @@ const GIVEN_NAMES = new Set(('john jane alice bob robert michael sarah mary davi
 const FAMILY_NAMES = new Set(('doe smith jones johnson brown davis miller wilson moore taylor anderson thomas jackson white harris martin thompson garcia martinez robinson clark rodriguez lewis walker hall allen young hernandez king wright lopez hill scott green adams baker gonzalez nelson carter mitchell perez roberts turner phillips campbell parker evans edwards collins stewart sanchez morris rogers reed cook morgan bell murphy bailey rivera cooper richardson cox howard ward torres peterson gray ramirez watson brooks kelly sanders bennett wood barnes ross henderson coleman jenkins perry powell patterson hughes flores washington butler simmons foster gonzales bryant alexander russell griffin diaz hayes').split(' '))
 const NAMES = new Set([...GIVEN_NAMES, ...FAMILY_NAMES])
 const WALLET_VALUE_PATTERNS: readonly RegExp[] = [
-  /\b0[xX][a-fA-F0-9]{40}\b/, /\b(?:bc|tb|bcrt|ltc)1[a-z0-9]{20,87}\b/i,
+  /\b0[xX][a-fA-F0-9]{40}\b/, /\b[a-z][a-z02-9_-]{0,82}1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{6,120}\b/i,
   /\b[13][1-9A-HJ-NP-Za-km-z]{25,34}\b/, /\b[1-9A-HJ-NP-Za-km-z]{32,44}\b/, /\b[a-z0-9][a-z0-9-]{0,62}\.eth\b/i,
 ]
 const WIDGET_KEYS = new Set(['containerId', 'toolId', 'connectorId', 'dataType', 'instrument', 'settings', 'requiredModules'])
 const MODULE_KEYS = new Set(['id', 'version']), CONTAINER_KEYS = new Set(['id', 'title', 'x', 'y', 'w', 'h'])
 const WORKSPACE_KEYS = new Set(['id', 'name', 'settings', 'screens']), SCREEN_KEYS = new Set(['id', 'layout', 'widgets'])
 const LAYOUT_KEYS = new Set(['containers', 'stackOrder'])
-const isEventHandlerKey = (key: string): boolean => HANDLER_KEY.test(key) && !NON_HANDLER_ON.test(key)
+const isEventHandlerKey = (key: string): boolean => HANDLER_KEY.test(key) && !NON_HANDLER_ON.test(key) && !CAMEL_SAFE_ON.test(key)
 const hasEventAttribute = (value: string): boolean => {
-  for (const match of value.matchAll(/\bon[a-z]+\s*=/gi)) {
-    const key = match[0].replace(/\s*=$/, '').toLowerCase()
-    if (HANDLER_KEY.test(key) && !NON_HANDLER_ON.test(key)) return true
+  for (const match of value.matchAll(/\bon[A-Za-z]+\s*=/g)) {
+    if (isEventHandlerKey(match[0].replace(/\s*=$/, ''))) return true
   }
   return false
 }

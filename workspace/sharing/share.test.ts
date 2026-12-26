@@ -236,4 +236,60 @@ equal(legacyDirty.migratedFrom, 0, 'legacy v0 dirty workspace still migrates fro
 check(legacyDirty.removed.includes('workspace.settings.noteCredential') && legacyDirty.removed.includes('widgets.container-1.settings.noteCredential'), 'legacy v0 migration reports sanitized fields')
 check(!JSON.stringify(legacyDirty).includes('hunter2') && !JSON.stringify(legacyDirty.workspace).includes('Alice Smith'), 'legacy v0 migration never retains personal or secret values')
 equal(legacyDirty.workspace?.settings.keep, 'safe', 'legacy v0 migration preserves safe settings')
+// Reviewer 2 fix-round regressions: generic bech32, computed-property sinks, safe decimals/on* keys and real fixtures.
+const bech32Fixtures: Readonly<Record<string, string>> = {
+  bech32Cosmos: 'cosmos1v36cd9agh89dhm8apc0nqs2jvd6gt948jppmxh',
+  bech32CosmosUpper: 'COSMOS1V36CD9AGH89DHM8APC0NQS2JVD6GT948JPPMXH',
+  bech32Cardano: 'addr152euf40x7uypj23mf3wkulus5xev84897cr3s2f6fdwx6l505zcu95ly75rpw2peffdkclvwn7cvr5hr7sz3vfecf9dqvdud78',
+  bech32CardanoUpper: 'ADDR152EUF40X7UYPJ23MF3WKULUS5XEV84897CR3S2F6FDWX6L505ZCU95LY75RPW2PEFFDKCLVWN7CVR5HR7SZVECF9DQVDUD78',
+  bech32Stake: 'stake1rch5q5tzwwzftf4herv747cvr5hr75rpw2peffdkclvwjf42677',
+  bech32StakeTest: 'addr_test1t3kharaqk8pd8e84qctjsw22tdk8mr5lkrqa9cl5q5tzwwzftf4herv74lqdrchnqs2jvd6gt948hrya46lapc0jqv2qpcl6vu',
+}
+const bech32Settings: JsonObject = { keep: 'safe', safeText: 'Wallet settings', safeProse: 'description text', ...bech32Fixtures }
+const bech32Sanitized = encodeShare({ kind: 'workspace', workspace: withSettings(bech32Settings) })
+for (const [key, fixture] of Object.entries(bech32Fixtures)) {
+  check(!bech32Sanitized.code.includes(fixture), `non-enumerated bech32 fixture ${key} is omitted by default`)
+  check(bech32Sanitized.removed.includes(`workspace.settings.${key}`) && bech32Sanitized.removed.includes(`widgets.container-1.settings.${key}`), `bech32 fixture ${key} is removed and reported on workspace and widget settings`)
+}
+sameAs(ok(decodeShare(bech32Sanitized.code)).workspace?.settings, { keep: 'safe', safeText: 'Wallet settings', safeProse: 'description text' }, 'safe settings survive generic bech32 sanitization')
+const bech32OptIn = encodeShare({ kind: 'workspace', workspace: withSettings(bech32Settings) }, { includeWalletAddresses: true })
+for (const [key, fixture] of Object.entries(bech32Fixtures)) check(bech32OptIn.code.includes(fixture), `wallet opt-in preserves non-enumerated bech32 fixture ${key}`)
+const bech32OptInDecoded = ok(decodeShare(bech32OptIn.code, { includeWalletAddresses: true })).workspace?.settings as JsonObject
+for (const key of Object.keys(bech32Fixtures)) equal(bech32OptInDecoded[key], bech32Fixtures[key], `wallet opt-in import preserves bech32 fixture ${key}`)
+const bech32DefaultFromOptIn = ok(decodeShare(bech32OptIn.code)).workspace?.settings as JsonObject
+for (const key of Object.keys(bech32Fixtures)) equal(bech32DefaultFromOptIn[key], undefined, `default import still omits opted-in bech32 fixture ${key}`)
+const computedSinkSettings: JsonObject = { keep: 'safe', prose: 'Use price function optionally',
+  computedAlert: "globalThis['alert']('x')", computedLocation: "window['location'] = 'https://example.invalid'", computedCookie: 'document["cookie"]',
+  computedEval: "globalThis['eval']('1+1')", computedFunction: "obj['Function']('return 1')", computedAssign: "settings['target'] = 1",
+  computedConsole: "console['log']('x')", computedWindowBracket: "window['name']", computedThis: "this['alert']('x')" }
+const computedSinkExport = encodeShare({ kind: 'workspace', workspace: withSettings(computedSinkSettings) })
+for (const key of ['computedAlert', 'computedLocation', 'computedCookie', 'computedEval', 'computedFunction', 'computedAssign', 'computedConsole', 'computedWindowBracket', 'computedThis']) {
+  check(computedSinkExport.removed.includes(`workspace.settings.${key}`) && computedSinkExport.removed.includes(`widgets.container-1.settings.${key}`), `computed-property executable sink ${key} is removed and reported`)
+}
+for (const value of ["globalThis['alert']('x')", "window['location'] = 'https://example.invalid'", 'document["cookie"]', "globalThis['eval']('1+1')", "obj['Function']('return 1')", "settings['target'] = 1", "console['log']('x')", "window['name']", "this['alert']('x')"])
+  check(!computedSinkExport.code.includes(value), `computed-property executable sink value ${value} is omitted`)
+const computedSinkDecoded = ok(decodeShare(computedSinkExport.code))
+sameAs(computedSinkDecoded.workspace?.settings, { keep: 'safe', prose: 'Use price function optionally' }, 'safe prose survives computed-property sink sanitization')
+sameAs(computedSinkDecoded.workspace?.screens[0].widgets[0].settings, { keep: 'safe', prose: 'Use price function optionally' }, 'widget-side computed-property sink sanitization matches workspace')
+const computedSinkOptIn = encodeShare({ kind: 'workspace', workspace: withSettings(computedSinkSettings) }, { includeWalletAddresses: true })
+check(!computedSinkOptIn.code.includes("globalThis['alert']") && !computedSinkOptIn.code.includes("window['location']"), 'wallet opt-in never preserves computed-property executable sinks')
+const safeExtraSettings: JsonObject = { keep: 'safe', priceLabel: '123.4567', percentLabel: '42.1234', versionLabel: '1.2.3', buildVersion: '123.4567.89',
+  safeDecimalText: 'price 123.4567 and version 1.2.3', oneTime: true, onboardComplete: true, onboardingComplete: true,
+  safeOneProse: 'oneTime and onboardComplete are documented product terms', safeOnText: 'the oneTime flag and onboardComplete flag are enabled' }
+const safeExtraExport = encodeShare({ kind: 'workspace', workspace: withSettings(safeExtraSettings) })
+equal(safeExtraExport.removed.length, 0, 'safe decimals, versions, oneTime/onboardComplete keys and safe paid prose remove nothing')
+sameAs(ok(decodeShare(safeExtraExport.code)).workspace?.settings, safeExtraSettings, 'safe decimals, versions and oneTime/onboardComplete keys round-trip unchanged')
+const realHandlerSettings: JsonObject = { keep: 'safe', onClick: 'handler-click-fixture', onMouseEnter: 'handler-mouse-fixture', onKeyDown: 'handler-key-fixture', onended: 'handler-ended-fixture', ONInput: 'handler-upper-fixture', onclick: 'handler-lower-fixture' }
+const realHandlerExport = encodeShare({ kind: 'workspace', workspace: withSettings(realHandlerSettings) })
+for (const key of ['onClick', 'onMouseEnter', 'onKeyDown', 'onended', 'ONInput', 'onclick']) {
+  check(realHandlerExport.removed.includes(`workspace.settings.${key}`) && realHandlerExport.removed.includes(`widgets.container-1.settings.${key}`), `real event-handler key ${key} is removed and reported`)
+}
+check(!realHandlerExport.code.includes('handler-'), 'real event-handler fixture values are omitted from export')
+sameAs(ok(decodeShare(realHandlerExport.code)).workspace?.settings, { keep: 'safe' }, 'real event-handler keys are removed while safe settings remain')
+const realPersonalSettings: JsonObject = { keep: 'safe', safePrice: '123.4567', notePhone3: 'call (555) 010-0100', notePhone4: 'call 555-0100', notePhone5: 'call +15550100', notePhone6: 'call 555 0100', notePhone7: 'call 123-4567', noteStreet3: '1600 Pennsylvania Avenue', noteName3: 'John Smith' }
+const realPersonalExport = encodeShare({ kind: 'workspace', workspace: withSettings(realPersonalSettings) })
+for (const key of ['notePhone3', 'notePhone4', 'notePhone5', 'notePhone6', 'notePhone7', 'noteStreet3', 'noteName3']) check(realPersonalExport.removed.includes(`workspace.settings.${key}`), `real phone/street/name fixture ${key} is removed and reported`)
+check(!realPersonalExport.code.includes('Pennsylvania') && !realPersonalExport.code.includes('John Smith'), 'real personal fixture values are omitted')
+for (const phone of ['(555) 010-0100', '555-0100', '+15550100', '555 0100', '123-4567']) check(!realPersonalExport.code.includes(phone), `real phone fixture ${phone} is omitted while safe decimals survive`)
+sameAs(ok(decodeShare(realPersonalExport.code)).workspace?.settings, { keep: 'safe', safePrice: '123.4567' }, 'safe decimal price string survives alongside real personal-data rejection')
 console.log(`PASS: sharing checks (${checks} assertions)`)
