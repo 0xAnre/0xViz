@@ -22,9 +22,9 @@ data or secrets in preview builds, URLs, comments or workflow logs. The preview 
 stored only as the `PREVIEW_REPO_TOKEN` Actions secret in
 [`0xViz/0xviz.github.io`](https://github.com/0xViz/0xviz.github.io).
 
-Docs-only or non-browser changes may record `Preview: N/A` with a concrete reason; the preview
-workflow still publishes a preview for every PR so visual PRs do not depend on a manual
-classification step.
+Docs-only or non-browser changes may record `Preview: N/A` with a concrete reason. The build
+workflow ignores documentation-, Markdown- and `.github`-only changes by path, so visual/source PRs
+receive previews automatically without a manual classification step.
 
 ## Mechanics
 
@@ -62,8 +62,9 @@ and
   polling trigger.
 - Publication and cleanup do not use cancelling concurrency; they serialize validated mutations at
   the preview repository via git push compare-and-swap retries, revalidating live PR state before
-  each push. A rejected push is retried from the latest `origin/main` with the mutation reapplied.
-  The workflows do not run on a schedule, timer or external webhook.
+  each push. A rejected push is retried from the latest `origin/main` with the mutation reapplied,
+  and a publication is reconciled and its status write suppressed if the PR merged or moved during
+  the push. The workflows do not run on a schedule, timer or external webhook.
 
 ## Verification evidence
 

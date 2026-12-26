@@ -39,6 +39,8 @@ jobs:
           RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_EVENT: ${{ github.event.workflow_run.event }}
           RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          RUN_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
           EVENT_PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
         run: |
           set -euo pipefail
@@ -64,15 +66,27 @@ jobs:
           fi
           case "$RUN_EVENT" in
             pull_request)
-              if [ -z "${EVENT_PR_NUMBER:-}" ]; then
-                echo "::error::workflow_run is missing the associated pull request number"
-                exit 1
-              fi
               if [ "$RUN_HEAD_SHA" != "$HEAD_SHA" ]; then
                 echo "::error::Preview artifact head ${HEAD_SHA} does not match workflow_run head ${RUN_HEAD_SHA}"
                 exit 1
               fi
-              if [ "$EVENT_PR_NUMBER" != "$PR_NUMBER" ]; then
+              if [ -z "${RUN_HEAD_REPO:-}" ] || [ -z "${RUN_HEAD_BRANCH:-}" ]; then
+                echo "::error::workflow_run is missing head repository or branch metadata"
+                exit 1
+              fi
+              HEAD_OWNER="${RUN_HEAD_REPO%%/*}"
+              PR_LIST=$(gh api -X GET "repos/${GITHUB_REPOSITORY}/pulls" -f state=open -f "head=${HEAD_OWNER}:${RUN_HEAD_BRANCH}" -f per_page=100)
+              RESOLVED=$(printf '%s' "$PR_LIST" | jq -r --arg repo "$RUN_HEAD_REPO" --arg branch "$RUN_HEAD_BRANCH" --arg sha "$RUN_HEAD_SHA" --arg base "$GITHUB_REPOSITORY" '.[] | select(.head.repo.full_name == $repo and .head.ref == $branch and .head.sha == $sha and .base.repo.full_name == $base) | .number')
+              RESOLVED_COUNT=$(printf '%s\n' "$RESOLVED" | grep -c . || true)
+              if [ "$RESOLVED_COUNT" -ne 1 ]; then
+                echo "::error::Could not resolve a unique open pull request for workflow_run head ${RUN_HEAD_SHA} (${RUN_HEAD_REPO}:${RUN_HEAD_BRANCH})"
+                exit 1
+              fi
+              if [ "$RESOLVED" != "$PR_NUMBER" ]; then
+                echo "::error::Preview artifact PR #${PR_NUMBER} does not match resolved pull request #${RESOLVED}"
+                exit 1
+              fi
+              if [ -n "${EVENT_PR_NUMBER:-}" ] && [ "$EVENT_PR_NUMBER" != "$PR_NUMBER" ]; then
                 echo "::error::Preview artifact PR #${PR_NUMBER} does not match workflow_run PR #${EVENT_PR_NUMBER}"
                 exit 1
               fi
@@ -208,7 +222,40 @@ jobs:
             fi
             git commit -m "Preview PR #${PR_NUMBER}: publish ${HEAD_SHA:0:7}"
             if git push origin HEAD:main; then
-              echo "published=true" >> "$GITHUB_OUTPUT"
+              PR_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}")
+              STATE=$(printf '%s' "$PR_JSON" | jq -r '.state')
+              LIVE_SHA=$(printf '%s' "$PR_JSON" | jq -r '.head.sha')
+              if [ "$STATE" = "open" ] && [ "$LIVE_SHA" = "$HEAD_SHA" ]; then
+                echo "published=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              echo "::notice::PR #${PR_NUMBER} changed after preview push; reconciling stale preview artifact"
+              reconciled=0
+              for reconcile_attempt in 1 2 3 4 5; do
+                git fetch origin main
+                git checkout -B main origin/main
+                if [ ! -d "pr-${PR_NUMBER}/${HEAD_SHA}" ]; then
+                  reconciled=1
+                  break
+                fi
+                rm -rf "pr-${PR_NUMBER}"
+                git add -A
+                if git diff --cached --quiet; then
+                  reconciled=1
+                  break
+                fi
+                git commit -m "Preview PR #${PR_NUMBER}: reconcile stale publication ${HEAD_SHA:0:7}"
+                if git push origin HEAD:main; then
+                  reconciled=1
+                  break
+                fi
+                echo "Reconciliation push rejected; retrying from latest origin/main (attempt ${reconcile_attempt})"
+              done
+              if [ "$reconciled" -ne 1 ]; then
+                echo "::error::Could not reconcile stale preview publication for PR #${PR_NUMBER}"
+                exit 1
+              fi
+              echo "published=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             echo "Preview push rejected; retrying from latest origin/main (attempt ${attempt})"
@@ -225,6 +272,13 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
+          PR_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}")
+          STATE=$(printf '%s' "$PR_JSON" | jq -r '.state')
+          LIVE_SHA=$(printf '%s' "$PR_JSON" | jq -r '.head.sha')
+          if [ "$STATE" != "open" ] || [ "$LIVE_SHA" != "$HEAD_SHA" ]; then
+            echo "::notice::Skipping preview status update for PR #${PR_NUMBER}: live state=${STATE}, live head=${LIVE_SHA}, published head=${HEAD_SHA}"
+            exit 0
+          fi
           PREVIEW_URL="${PREVIEW_URL_BASE}/pr-${PR_NUMBER}/"
           PREVIEW_LINE="Preview: ${PREVIEW_URL}"
           BODY_FILE="${RUNNER_TEMP}/pr-body-${PR_NUMBER}.md"
@@ -258,7 +312,7 @@ jobs:
             printf -- '- **Retention/cleanup:** retained until this PR is merged; confirmed merge removes only `pr-%s/`.\n' "$PR_NUMBER"
           } > "$COMMENT_FILE"
           COMMENT_ID=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
-            --jq '.[] | select(.body | contains("<!-- 0xviz-preview -->")) | .id' | head -n 1)
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- 0xviz-preview -->"))) | .id' | head -n 1)
           if [ -n "$COMMENT_ID" ]; then
             jq -n --rawfile body "$COMMENT_FILE" '{body:$body}' | \
               gh api --method PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${COMMENT_ID}" --input - >/dev/null
@@ -413,7 +467,7 @@ jobs:
             printf -- '- **Cleanup run:** %s\n' "$RUN_URL"
           } > "$COMMENT_FILE"
           COMMENT_ID=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
-            --jq '.[] | select(.body | contains("<!-- 0xviz-preview -->")) | .id' | head -n 1)
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- 0xviz-preview -->"))) | .id' | head -n 1)
           if [ -n "$COMMENT_ID" ]; then
             jq -n --rawfile body "$COMMENT_FILE" '{body:$body}' | \
               gh api --method PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${COMMENT_ID}" --input - >/dev/null
