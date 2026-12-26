@@ -4,6 +4,7 @@ import { moduleRegistry } from '../../app/modules.ts'
 import { useWidgetRuntime, type WidgetRuntimePatch } from '../../container/widgetRuntime.ts'
 import type { WidgetConfig } from '../../workspace/core/model.ts'
 import { connectorEngines } from '../chart/connectorRuntime.ts'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/ui/primitives/select'
 import { KpiCard } from '../../ui/visualizations/KpiCard.tsx'
 import type { SparklineVariant } from '../../ui/visualizations/sparklineGeometry.ts'
 import {
@@ -102,16 +103,26 @@ function useKpiWidgetState(instanceId: string) {
   return [state, update] as const
 }
 
-const MENU_CLASS = 'h-5 max-w-[8.5rem] min-w-0 rounded-sm border border-border bg-popover px-1 text-[0.65rem] text-popover-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-40'
+const MENU_TRIGGER_CLASS = 'h-6 min-w-0 shrink-0 px-1.5 text-xs'
 const STATUS_DOTS: Readonly<Record<KpiCardStatus, string>> = { empty: 'bg-muted-foreground', loading: 'bg-chart-2', insufficient: 'bg-chart-2', live: 'bg-up', error: 'bg-down' }
 const stopDrag = (event: { stopPropagation(): void }): void => event.stopPropagation()
 
-function KpiSelect({ menu, label, value, disabled, onChange, options, placeholder, title }: { menu: string; label: string; value: string; disabled?: boolean; onChange: (value: string) => void; options: readonly KpiOption[]; placeholder?: string; title?: string }) {
+/** F0 Select trigger (24px/12px/chevron) with a popover list that keeps disabled options and their reasons visible. */
+function KpiSelect({ menu, label, value, disabled, onChange, options, placeholder, title, className }: { menu: string; label: string; value: string; disabled?: boolean; onChange: (value: string) => void; options: readonly KpiOption[]; placeholder?: string; title?: string; className: string }) {
+  const selected = options.find((option) => option.value === value)
   return (
-    <select aria-label={label} data-kpi-menu={menu} title={title ?? label} className={MENU_CLASS} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)}>
-      {placeholder !== undefined && <option value="">{placeholder}</option>}
-      {options.map((option) => <option key={option.value} value={option.value} disabled={option.disabled} title={option.reason}>{option.disabled ? `${option.label} — ${option.reason}` : option.label}</option>)}
-    </select>
+    <Select value={value || undefined} disabled={disabled} onValueChange={onChange}>
+      <SelectTrigger aria-label={label} data-kpi-menu={menu} title={title ?? label} size="sm" className={`${MENU_TRIGGER_CLASS} ${className}`}>
+        <SelectValue placeholder={placeholder}>{selected?.label ?? value}</SelectValue>
+      </SelectTrigger>
+      <SelectContent position="popper" align="start" sideOffset={4} className="z-[200] max-h-48 min-w-[10rem]">
+        {options.map((option) => (
+          <SelectItem key={option.value} value={option.value} disabled={option.disabled} title={option.reason}>
+            {option.disabled && option.reason ? `${option.label} — ${option.reason}` : option.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   )
 }
 
@@ -122,12 +133,12 @@ export function KpiCardHeader({ instanceId }: ToolViewProps) {
   const availability = kpiMenuAvailability(selection)
   const select = (field: KpiCardSelectionField, value: string) => update((current) => ({ ...current, selection: applyKpiSelection(current.selection, field, value) }))
   return (
-    <div data-kpi-card-controls="" className="flex min-w-0 flex-wrap items-center gap-1" onMouseDown={stopDrag} onTouchStart={stopDrag} onPointerDown={stopDrag}>
-      <KpiSelect menu="connector" label="Connector" placeholder="Connector" value={selection.connectorId} disabled={!availability.connector} title={availability.connector ? 'Connector' : KPI_MENU_REASONS.connector} onChange={(value) => select('connectorId', value)} options={kpiConnectorOptions(moduleRegistry)} />
-      <KpiSelect menu="instrument" label="Instrument" placeholder="Instrument" value={selection.instrument} disabled={!availability.instrument} title={availability.instrument ? 'Instrument' : KPI_MENU_REASONS.instrument} onChange={(value) => select('instrument', value)} options={kpiInstrumentOptions(moduleRegistry, selection.connectorId)} />
-      <KpiSelect menu="data-type" label="Data type" placeholder="Data type" value={selection.dataType} disabled={!availability.dataType} title={availability.dataType ? 'Data type' : KPI_MENU_REASONS.dataType} onChange={(value) => select('dataType', value)} options={kpiDataTypeOptions(moduleRegistry, selection.connectorId, selection.instrument)} />
-      <KpiSelect menu="value" label="Value" placeholder="Value" value={selection.value} disabled={!availability.value} title={availability.value ? 'Value' : KPI_MENU_REASONS.value} onChange={(value) => select('value', value)} options={kpiValueOptions(availability)} />
-      <KpiSelect menu="variant" label="Sparkline variant" title="Sparkline variant" value={variant} onChange={(value) => update((current) => ({ ...current, variant: parseSparklineVariant(value) }))} options={SPARKLINE_VARIANT_OPTIONS} />
+    <div data-kpi-card-controls="" className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&_button]:cursor-pointer" onMouseDown={stopDrag} onTouchStart={stopDrag} onPointerDown={stopDrag}>
+      <KpiSelect menu="connector" label="Connector" placeholder="Connector" className="w-[5.75rem]" value={selection.connectorId} disabled={!availability.connector} title={availability.connector ? 'Connector' : KPI_MENU_REASONS.connector} onChange={(value) => select('connectorId', value)} options={kpiConnectorOptions(moduleRegistry)} />
+      <KpiSelect menu="instrument" label="Instrument" placeholder="Instrument" className="w-[6.5rem]" value={selection.instrument} disabled={!availability.instrument} title={availability.instrument ? 'Instrument' : KPI_MENU_REASONS.instrument} onChange={(value) => select('instrument', value)} options={kpiInstrumentOptions(moduleRegistry, selection.connectorId)} />
+      <KpiSelect menu="data-type" label="Data type" placeholder="Data type" className="w-[5.25rem]" value={selection.dataType} disabled={!availability.dataType} title={availability.dataType ? 'Data type' : KPI_MENU_REASONS.dataType} onChange={(value) => select('dataType', value)} options={kpiDataTypeOptions(moduleRegistry, selection.connectorId, selection.instrument)} />
+      <KpiSelect menu="value" label="Value" placeholder="Value" className="w-[5.25rem]" value={selection.value} disabled={!availability.value} title={availability.value ? 'Value' : KPI_MENU_REASONS.value} onChange={(value) => select('value', value)} options={kpiValueOptions(availability)} />
+      <KpiSelect menu="variant" label="Sparkline variant" title="Sparkline variant" className="w-[4.25rem]" value={variant} onChange={(value) => update((current) => ({ ...current, variant: parseSparklineVariant(value) }))} options={SPARKLINE_VARIANT_OPTIONS} />
     </div>
   )
 }
@@ -156,10 +167,10 @@ export function KpiCardBody({ instanceId }: ToolViewProps) {
   return (
     <div data-kpi-card-tool="" data-kpi-status={series.status} data-kpi-variant={variant} data-kpi-instrument={selection.instrument} data-kpi-points={String(prices.length)} className="flex h-full min-h-0 flex-col gap-1">
       {typeof lastPrice === 'number' && Number.isFinite(lastPrice) && (
-        <KpiCard label={LAST_PRICE_LABEL} value={lastPrice} format={formatLastPrice} values={prices.length >= MIN_SPARKLINE_POINTS ? prices : []} sparklineVariant={variant} />
+        <KpiCard variant="plain" label={LAST_PRICE_LABEL} value={lastPrice} format={formatLastPrice} values={prices.length >= MIN_SPARKLINE_POINTS ? prices : []} sparklineVariant={variant} />
       )}
       {message && <p data-kpi-overlay="" role="status" className="rounded-sm bg-muted/60 px-2 py-1 text-xs text-muted-foreground">{message}</p>}
-      <footer className="flex shrink-0 items-center justify-between gap-2 text-[0.6rem] leading-tight text-muted-foreground">
+      <footer className="flex shrink-0 items-center justify-between gap-2 text-xs leading-tight text-muted-foreground">
         <span data-kpi-status-label="" role="status" className="inline-flex items-center gap-1">
           <span aria-hidden="true" className={`inline-block size-1.5 rounded-full ${STATUS_DOTS[series.status]}`} />
           {KPI_STATUS_LABELS[series.status]}{series.status === 'error' && series.message ? `: ${series.message}` : ''}

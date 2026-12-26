@@ -129,6 +129,8 @@ check(!/new WebSocket|EventSource|fetch\(/.test(toolSource), 'KPI Card Tool open
 check(!/\b(?:setInterval|setTimeout|requestAnimationFrame|ResizeObserver|MutationObserver|IntersectionObserver)\b/.test(toolSource), 'KPI Card Tool adds no per-widget timers or observers')
 check(toolSource.includes('connectorEngines.trades') && !toolSource.includes('createTradesEngine(') && toolSource.includes('subscribeTrades') && toolSource.includes('getTradesSeries'), 'KPI Card Tool consumes the shared multi-connector bounded Trades series without creating an engine')
 check(toolSource.includes("from '../../ui/visualizations/KpiCard.tsx'") && toolSource.includes('sparklineVariant'), 'KPI Card Tool renders the pure KpiCard Sparkline variants')
+check(toolSource.includes("from '@/ui/primitives/select'") && toolSource.includes('<SelectTrigger') && toolSource.includes('size="sm"') && !/<select\b/.test(toolSource), 'KPI Card Header uses the F0 Select trigger instead of native selects')
+check(toolSource.includes('<KpiCard variant="plain"') && !toolSource.includes('text-[0.6rem]'), 'KPI Card renders a flat plain body and readable 12px status footer inside Container')
 check(!toolSource.includes('Math.random') && !toolSource.includes('demo'), 'KPI Card Tool ships no synthetic product data')
 const modelSource = readFileSync(new URL('./kpiCardModel.ts', import.meta.url), 'utf8')
 check(!/\b(?:connectors|engine)\//.test(modelSource) && !toolSource.includes("from 'ccxt"), 'KPI Card model stays pure and free of CCXT')
@@ -195,10 +197,11 @@ try {
   ensureKpiWidgetState(remountId, clearConnectorWidget); releaseKpiWidgetInstance(remountId); ensureKpiWidgetState(remountId, clearConnectorWidget)
   same(currentRemount(), clearConnector, 'cleared KPI state stays cleared after same-ID reload remount')
   const html = renderToStaticMarkup(createElement(Container, { id: 'ds3-kpi-preset', title: BTC_PRICE_CARD_PRESET.container.title, widget: { ...presetWidget, containerId: 'ds3-kpi-preset' }, onClose: () => {} }))
-  const selectedOption = (value: string, label: string): string => `<option value="${value}" selected="">${label}</option>`
-  check(html.includes('data-kpi-instrument="BTCUSDT"') && html.includes('data-kpi-variant="line"') && [selectedOption('binance-usdm', 'Binance USD-M'), selectedOption('BTCUSDT', 'BTCUSDT USD-M perpetual'), selectedOption('trades', 'Trades'), selectedOption(LAST_PRICE_VALUE, LAST_PRICE_LABEL), selectedOption('line', 'Line')].every((marker) => html.includes(marker)), 'hosted KPI Header controls and Body restore the BTC Price Card preset selections')
+  const selectedLabel = (markup: string, menu: string): string | undefined => markup.match(new RegExp(`data-kpi-menu="${menu}"[^>]*><span[^>]*>([^<]*)</span>`))?.[1]
+  const expectedLabels: readonly [string, string][] = [['connector', 'Binance USD-M'], ['instrument', 'BTCUSDT USD-M perpetual'], ['data-type', 'Trades'], ['value', LAST_PRICE_LABEL], ['variant', 'Line']]
+  check(html.includes('data-kpi-instrument="BTCUSDT"') && html.includes('data-kpi-variant="line"') && expectedLabels.every(([menu, label]) => selectedLabel(html, menu) === label), 'hosted KPI Header F0 Select controls and Body restore the BTC Price Card preset selections')
   const blankHtml = renderToStaticMarkup(createElement(Container, { id: 'ds3-kpi-blank', title: 'KPI Card', onClose: () => {} }))
-  check(blankHtml.includes('data-kpi-instrument=""') && blankHtml.includes('data-kpi-variant="line"') && !blankHtml.includes('value="BTCUSDT" selected=""'), 'manual KPI Card Container stays empty without a WidgetConfig')
+  check(blankHtml.includes('data-kpi-instrument=""') && blankHtml.includes('data-kpi-variant="line"') && selectedLabel(blankHtml, 'connector') === 'Connector' && selectedLabel(blankHtml, 'instrument') === 'Instrument' && !blankHtml.includes('BTCUSDT'), 'manual KPI Card Container stays empty without a WidgetConfig')
   check(toolSource.includes('useWidgetRuntime') && toolSource.includes('instanceSeeds.get(instanceId)') && toolSource.includes('ensureKpiWidgetState(instanceId, widget)') && toolSource.includes('retainKpiWidgetInstance(instanceId)') && toolSource.includes('releaseKpiWidgetInstance(instanceId)') && toolSource.includes('persistWidget(kpiWidgetRuntimePatch(updateKpiWidgetState(instanceId, change)))'), 'KPI Card keys hydration to logical instance lifetime and persists user updates without hydration loops')
 } finally {
   await server.close()
