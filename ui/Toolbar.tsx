@@ -1,29 +1,96 @@
-import { useContext } from 'react'
-import { SHELL_PANELS, ShellContext } from '@/ui/shell'
-const PANEL_BUTTON = 'shrink-0 rounded-md bg-secondary px-2 py-1 text-xs font-medium text-secondary-foreground ring-1 ring-border hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring'
-const PANEL_ACTIVE = 'bg-accent text-accent-foreground'
-/** Slim single-row top toolbar shell preserving 0xDeck's header spacing, dimensions and brand
- * typography, with shell panel entry points when mounted inside the workspace integration shell. */
+import { BlocksIcon, BookOpenIcon, LibraryIcon, PaintbrushIcon, PlusIcon, Share2Icon, TriangleAlertIcon } from 'lucide-react'
+import { createContext, useContext, type ReactNode } from 'react'
+import { appendToolContainer } from '@/canvas/Canvas'
+import { HOSTED_TOOLS } from '@/container/Container'
+import type { Tool } from '@/contracts/index.ts'
+import { Button } from '@/ui/primitives/button'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuTrigger } from '@/ui/primitives/dropdown-menu'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/ui/primitives/tooltip'
+import { SHELL_PANELS, ShellContext, type ShellPanel } from '@/ui/shell'
+import { ScreenNavigation, WorkspaceHeaderControls } from '@/ui/workspace-navigation'
+
+const PANEL_ICONS: Record<ShellPanel, typeof BookOpenIcon> = {
+  library: LibraryIcon,
+  appearance: PaintbrushIcon,
+  sharing: Share2Icon,
+  compatibility: TriangleAlertIcon,
+}
+
+/** Header slot for app-level controls (the Capabilities catalog toggle) rendered inside the toolbar group. */
+export const ToolbarExtrasContext = createContext<ReactNode>(null)
+
+/** 0xDeck-style slim 44px header: inline 0xViz mark/brand, workspace switcher and right-side Screen/panel controls. */
 export function Toolbar() {
   const shell = useContext(ShellContext)
+  const extras = useContext(ToolbarExtrasContext)
+  const screen = shell ? shell.controller.activeWorkspace.screens[shell.controller.activeScreenIndex] : undefined
+  const addWidget = (tool: Tool) => {
+    if (!shell || !screen) return
+    const { controller } = shell
+    controller.updateScreenLayout(
+      controller.activeWorkspaceId,
+      controller.activeScreenIndex,
+      appendToolContainer(screen.layout, tool),
+    )
+  }
   return (
     <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3 py-2 md:flex-nowrap">
-      {/* 0xDeck's brand row is 28px tall via its logo; the text-only brand keeps the same row height without adding a logo asset. */}
-      <div className="flex h-7 min-w-0 grow shrink basis-auto items-center gap-2 pl-[5ch]">
+      <div className="flex min-w-0 grow shrink basis-auto items-center gap-2 pl-[5ch]">
+        <svg viewBox="0 0 28 28" className="block h-7 w-7 shrink-0 text-foreground" aria-hidden="true">
+          <rect x="0.75" y="0.75" width="26.5" height="26.5" rx="6" fill="none" stroke="currentColor" strokeWidth="1.5" />
+          <path d="M7.5 8.5 14 20l6.5-11.5" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+          <circle cx="20.5" cy="8.5" r="1.6" fill="currentColor" />
+        </svg>
         <h1 className="m-0 shrink-0 text-[0.95rem] font-semibold tracking-wide text-muted-foreground">0xViz</h1>
-        {shell && <span data-shell-workspace="" className="min-w-0 truncate text-xs text-muted-foreground">{shell.workspace.name}</span>}
+        {shell && <WorkspaceHeaderControls key={shell.workspace.id} controller={shell.controller} workspace={shell.workspace} />}
       </div>
-      {shell && (
-        <nav aria-label="Workspace panels" data-shell-toolbar="" className="flex flex-wrap items-center gap-1">
-          {SHELL_PANELS.map(({ id, label }) => {
-            const active = shell.panel === id
-            return (
-              <button key={id} type="button" data-shell-toggle={id} aria-pressed={active} aria-controls={`shell-panel-${id}`} className={`${PANEL_BUTTON} ${active ? PANEL_ACTIVE : ''}`} onClick={() => shell.setPanel(active ? null : id)}>
-                {id === 'compatibility' && shell.incompatibleCount > 0 ? `${label} (${shell.incompatibleCount})` : label}
-              </button>
-            )
-          })}
-        </nav>
+      {(shell || extras) && (
+        <div className="ml-auto flex min-w-0 shrink flex-wrap items-center justify-end gap-2 md:shrink-0">
+          {shell && (
+            <>
+              <ScreenNavigation controller={shell.controller} />
+              <DropdownMenu>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <DropdownMenuTrigger asChild>
+                      <Button type="button" variant="outline" size="icon-sm" aria-label="Add widget">
+                        <BlocksIcon aria-hidden="true" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                  </TooltipTrigger>
+                  <TooltipContent>{`Add widget (${screen?.layout.containers.length ?? 0} open)`}</TooltipContent>
+                </Tooltip>
+                <DropdownMenuContent align="end" className="min-w-40">
+                  <DropdownMenuGroup>
+                    {HOSTED_TOOLS.map((tool) => (
+                      <DropdownMenuItem key={tool.identity.id} onSelect={() => addWidget(tool)}>
+                        <PlusIcon aria-hidden="true" />{tool.identity.displayName}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              <nav aria-label="Workspace panels" data-shell-toolbar="" className="flex items-center gap-1">
+                {SHELL_PANELS.map(({ id, label }) => {
+                  const active = shell.panel === id
+                  const Icon = PANEL_ICONS[id]
+                  const text = id === 'compatibility' && shell.incompatibleCount > 0 ? `${label} (${shell.incompatibleCount})` : label
+                  return (
+                    <Tooltip key={id}>
+                      <TooltipTrigger asChild>
+                        <Button key={id} type="button" data-shell-toggle={id} aria-pressed={active} aria-controls={`shell-panel-${id}`} aria-label={text} variant={active ? 'secondary' : 'outline'} size="icon-sm" onClick={() => shell.setPanel(active ? null : id)}>
+                          <Icon aria-hidden="true" />
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent>{text}</TooltipContent>
+                    </Tooltip>
+                  )
+                })}
+              </nav>
+            </>
+          )}
+          {extras}
+        </div>
       )}
     </header>
   )

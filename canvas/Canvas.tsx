@@ -18,9 +18,10 @@ import {
   HOSTED_TOOLS,
 } from '@/container/Container'
 import { createContainerIdentity } from '@/container/identity'
+import type { Tool } from '@/contracts/index.ts'
 import type { WidgetRuntimeIdentity, WidgetRuntimePatch } from '@/container/widgetRuntime'
 import type { WidgetConfig } from '@/workspace/core'
-import type { StoredLayout } from '@/workspace/layoutStorage'
+import { serializeLayout, type StoredLayout } from '@/workspace/layoutStorage'
 import { WorkspaceNavigationShell, useWorkspaceNavigation, type WorkspaceNavigationController } from '@/ui/workspace-navigation'
 
 /** 0xDeck shows all eight resize directions. */
@@ -34,10 +35,25 @@ const DRAG_CONFIG = {
 
 const RESIZE_CONFIG = { enabled: true, handles: RESIZE_HANDLES }
 
-const DEFAULT_SIZE = { w: 12, h: 18, minW: 4, minH: 4 } as const
-const POSITIONS_PER_ROW = 3
+const FALLBACK_SIZE = { w: 12, h: 18, minW: 4, minH: 4 } as const
+const TOOL_MIN_SIZE: Record<string, { minW: number; minH: number }> = {
+  'candlestick-chart': { minW: 9, minH: 10 },
+  'kpi-card': { minW: 4, minH: 3 },
+  'trades-table': { minW: 9, minH: 7 },
+  'liquidations-table': { minW: 9, minH: 7 },
+}
+const FALLBACK_MIN = { minW: FALLBACK_SIZE.minW, minH: FALLBACK_SIZE.minH } as const
 const BUILDER_SELECT_CLASS = 'h-5 max-w-[8.5rem] min-w-0 rounded-sm border border-border bg-popover px-1 text-[0.65rem] text-popover-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring'
 const BUILDER_ADD_CLASS = 'inline-flex items-center gap-1 rounded-md bg-secondary px-2 py-0.5 text-[0.65rem] font-medium text-secondary-foreground ring-1 ring-border hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring'
+
+function toolForTitle(title: string) {
+  return HOSTED_TOOLS.find((tool) => title === tool.identity.displayName || title === tool.identity.id || title.endsWith(` ${tool.identity.displayName}`))
+}
+function sizeForTool(tool: Tool | undefined) {
+  const size = tool?.defaultSize ?? { w: FALLBACK_SIZE.w, h: FALLBACK_SIZE.h }
+  const min = (tool ? TOOL_MIN_SIZE[tool.identity.id] : undefined) ?? FALLBACK_MIN
+  return { w: size.w, h: size.h, minW: min.minW, minH: min.minH }
+}
 
 interface ContainerEntry extends LayoutContainer {
   title: string
@@ -66,8 +82,9 @@ function fromStoredLayout(stored: StoredLayout): CanvasState {
   const containers = stored.containers.map(({ id, title, x, y, w, h }) => {
     // Grid constraints are Canvas-owned and reattached on restore, clamping any
     // stored value that would violate them.
-    const clampedW = Math.max(w, DEFAULT_SIZE.minW)
-    const clampedH = Math.max(h, DEFAULT_SIZE.minH)
+    const size = sizeForTool(toolForTitle(title))
+    const clampedW = Math.max(w, size.minW)
+    const clampedH = Math.max(h, size.minH)
     return {
       id,
       title,
@@ -76,17 +93,36 @@ function fromStoredLayout(stored: StoredLayout): CanvasState {
         y,
         w: clampedW,
         h: clampedH,
-        minW: DEFAULT_SIZE.minW,
-        minH: DEFAULT_SIZE.minH,
+        minW: size.minW,
+        minH: size.minH,
       },
     }
   })
   return { containers, stackOrder: [...stored.stackOrder] }
 }
 
-export function CanvasScreen({ layout, active = true, widgets, onLayoutChange, onWidgetUpdate }: {
+/** Appends a manual Tool Container to a Screen layout using the shared identity and Tool default-size rules. */
+export function appendToolContainer(layout: StoredLayout, tool: Tool): StoredLayout {
+  const taken = new Set(layout.containers.map((entry) => entry.id))
+  let identity = createContainerIdentity()
+  while (taken.has(identity.id)) identity = createContainerIdentity()
+  const { w, h } = sizeForTool(tool)
+  const columns = Math.max(1, Math.floor(COLS.lg / w))
+  const slot = identity.sequence - 1
+  const container = {
+    id: identity.id,
+    title: tool.identity.displayName,
+    x: (slot % columns) * w,
+    y: Math.floor(slot / columns) * h,
+    w,
+    h,
+  }
+  return { containers: [...layout.containers, container], stackOrder: [...layout.stackOrder, identity.id] }
+}
+
+export function CanvasScreen({ layout, active = true, widgets, onLayoutChange, onWidgetUpdate, showToolSelector = true }: {
   layout: StoredLayout; active?: boolean; widgets?: readonly WidgetConfig[]; onLayoutChange: (layout: StoredLayout) => void
-  onWidgetUpdate?: (containerId: string, patch: WidgetRuntimePatch, identity?: WidgetRuntimeIdentity) => void
+  onWidgetUpdate?: (containerId: string, patch: WidgetRuntimePatch, identity?: WidgetRuntimeIdentity) => void; showToolSelector?: boolean
 }) {
   const { width, containerRef, mounted } = useContainerWidth()
   const [initialCanvas] = useState<CanvasState>(() => fromStoredLayout(layout))
@@ -99,7 +135,21 @@ export function CanvasScreen({ layout, active = true, widgets, onLayoutChange, o
   const containersRef = useRef(containers)
   const stackOrderRef = useRef(stackOrder)
   const onLayoutChangeRef = useRef(onLayoutChange); onLayoutChangeRef.current = onLayoutChange
+  const layoutSignature = serializeLayout(layout)
+  const lastLayoutPropRef = useRef(layoutSignature)
   const persist = useCallback((nextContainers: ContainerEntry[], nextStackOrder: string[]) => onLayoutChangeRef.current(toStoredLayout(nextContainers, nextStackOrder)), [])
+  // Adopt external Screen layout updates (for example manual Tool creation from the header toolbar)
+  // while leaving local drag/resize state untouched when the incoming layout matches what we already hold.
+  useEffect(() => {
+    if (layoutSignature === lastLayoutPropRef.current) return
+    lastLayoutPropRef.current = layoutSignature
+    if (layoutSignature === serializeLayout(toStoredLayout(containersRef.current, stackOrderRef.current))) return
+    const next = fromStoredLayout(layout)
+    containersRef.current = next.containers
+    stackOrderRef.current = next.stackOrder
+    setContainers(next.containers)
+    setStackOrder(next.stackOrder)
+  }, [layout, layoutSignature])
 
   const createContainer = useCallback((title?: string) => {
     const taken = new Set(containersRef.current.map((entry) => entry.id))
@@ -108,14 +158,17 @@ export function CanvasScreen({ layout, active = true, widgets, onLayoutChange, o
     let identity = createContainerIdentity()
     while (taken.has(identity.id)) identity = createContainerIdentity()
 
+    const displayTitle = title?.trim() || identity.title
+    const size = sizeForTool(toolForTitle(displayTitle))
+    const columns = Math.max(1, Math.floor(COLS.lg / size.w))
     const slot = identity.sequence - 1
     const entry: ContainerEntry = {
       id: identity.id,
-      title: title?.trim() || identity.title,
+      title: displayTitle,
       grid: {
-        ...DEFAULT_SIZE,
-        x: (slot % POSITIONS_PER_ROW) * DEFAULT_SIZE.w,
-        y: Math.floor(slot / POSITIONS_PER_ROW) * DEFAULT_SIZE.h,
+        ...size,
+        x: (slot % columns) * size.w,
+        y: Math.floor(slot / columns) * size.h,
       },
     }
     const nextContainers = [...containersRef.current, entry]
@@ -191,16 +244,18 @@ export function CanvasScreen({ layout, active = true, widgets, onLayoutChange, o
   const widgetByContainer = useMemo(() => new Map((widgets ?? []).map((widget) => [widget.containerId, widget] as const)), [widgets])
 
   return (
-    <div className="flex h-full min-h-0 w-full flex-col">
-      <div data-widget-builder="" className="flex shrink-0 items-center gap-1.5 px-1 pb-1 text-[0.65rem] text-muted-foreground">
-        <label className="inline-flex items-center gap-1">
-          Tool
-          <select aria-label="Tool" data-widget-tool="" className={BUILDER_SELECT_CLASS} value={toolTitle} onChange={(event) => setToolTitle(event.target.value)}>
-            {HOSTED_TOOLS.map((tool) => <option key={tool.identity.id} value={tool.identity.displayName}>{tool.identity.displayName}</option>)}
-          </select>
-        </label>
-        <button type="button" data-create-widget="" className={BUILDER_ADD_CLASS} onClick={() => createContainer(toolTitle)}>Add Container</button>
-      </div>
+    <div className="flex h-full min-h-0 w-full flex-col p-1.5">
+      {showToolSelector && (
+        <div className="flex shrink-0 items-center gap-1.5 px-1 pb-1 text-[0.65rem] text-muted-foreground">
+          <label className="inline-flex items-center gap-1">
+            Tool
+            <select aria-label="Tool" data-widget-tool="" className={BUILDER_SELECT_CLASS} value={toolTitle} onChange={(event) => setToolTitle(event.target.value)}>
+              {HOSTED_TOOLS.map((tool) => <option key={tool.identity.id} value={tool.identity.displayName}>{tool.identity.displayName}</option>)}
+            </select>
+          </label>
+          <button type="button" data-create-widget="" className={BUILDER_ADD_CLASS} onClick={() => createContainer(toolTitle)}>Add Container</button>
+        </div>
+      )}
       <div ref={containerRef} className="min-h-0 w-full flex-1">
         {mounted && width > 0 && (
           <ResponsiveGridLayout
@@ -254,6 +309,7 @@ export function Canvas({ controller, onWidgetUpdate }: CanvasProps = {}) {
           layout={screen.layout}
           widgets={screen.widgets}
           active={active}
+          showToolSelector={false}
           onLayoutChange={(layout) => nav.updateScreenLayout(workspaceId, index, layout)}
           onWidgetUpdate={onWidgetUpdate ? (containerId, patch, identity) => onWidgetUpdate(index, containerId, patch, identity) : undefined}
         />

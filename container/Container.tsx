@@ -7,6 +7,7 @@ import { LiquidationsTableTool } from '@/tools/liquidations-table/LiquidationsTa
 import { TradesTableTool } from '@/tools/trades-table/TradesTableTool'
 import { CompatibilityWarning } from '@/ui/compatibility'
 import { devPreviewRequirements } from '@/ui/compatibility/devPreview'
+import { Button } from '@/ui/primitives/button'
 import type { WidgetConfig } from '@/workspace/core'
 import { validateCompatibility, type ModuleRequirement } from '@/workspace/validation/validator'
 import { WidgetRuntimeContext, widgetRuntimeIdentity, type WidgetRuntimeIdentity, type WidgetRuntimePatch } from './widgetRuntime'
@@ -60,17 +61,19 @@ export function Container({ id, title, onClose, onInteract, requirements, widget
         <header
           className={`${CONTAINER_DRAG_HANDLE_CLASS} flex shrink-0 cursor-grab items-center gap-1.5 px-2 pb-1 pt-1.5 active:cursor-grabbing`}
         >
-          <h2 className={`min-w-0 ${ToolHeader ? 'max-w-[24%]' : 'max-w-[30%]'} shrink truncate text-xs font-semibold`}>{title}</h2>
+          <h2 title={title} className={`min-w-0 ${ToolHeader ? 'max-w-[24%]' : 'max-w-[30%]'} shrink truncate font-heading text-xs font-semibold`}>{title}</h2>
           {ToolHeader && <div className="flex min-w-0 flex-1 items-center"><ToolHeader instanceId={id} /></div>}
           <div className="ml-auto shrink-0">
-            <button
+            <Button
               type="button"
-              className={`${CONTAINER_CLOSE_CLASS} inline-flex size-5 items-center justify-center rounded-sm opacity-0 transition-opacity hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover/container:opacity-100`}
+              variant="ghost"
+              size="icon-xs"
+              className={`${CONTAINER_CLOSE_CLASS} cursor-pointer opacity-0 transition-opacity focus-visible:opacity-100 group-hover/container:opacity-100`}
               aria-label={`Close ${title}`}
               onClick={() => onClose(id)}
             >
-              <XIcon className="size-2.5" aria-hidden="true" />
-            </button>
+              <XIcon aria-hidden="true" />
+            </Button>
           </div>
         </header>
         <div
