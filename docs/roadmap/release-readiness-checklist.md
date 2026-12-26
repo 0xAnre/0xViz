@@ -1,63 +1,83 @@
 # 0xViz Release Readiness Checklist (Provisional Candidate)
 
-**Candidate snapshot:** `1cd0035031f6c67f529b35ce02d8c056e795be16` on `main` (2026-12-26), with the approved
-minimum license/notice fixes applied at the PR #140 head.
+**Candidate snapshot:** `27f4edf02e7efd17196d8f6dfb8cea93a6c8d710` on `main` (2026-12-26). The PR #140 branch was
+refreshed by merging `origin/main` into `task/016c-release-readiness` (merge commit
+`d9a2e48b5827028555b87a514882f17a05a43a1a`) and updating these release documents; the approved minimum
+license/notice fixes are applied at the PR #140 head.
 **Status:** **NOT MERGE-READY** — provisional release-readiness evidence. Final verification must be refreshed
-on the candidate after `#136`, `#137`, `#129` and `#130` merge (and the `#77` sanitizer fix is merged or explicitly
-risk-accepted), with fresh Tester and Reviewer 2 verdicts on the final PR head. See [release notes](release-notes.md), [GitHub Pages readiness](github-pages-readiness.md),
+on the candidate after `#137` and `#129` merge, with fresh Tester and Reviewer 2 verdicts on the final PR head. See
+[release notes](release-notes.md), [GitHub Pages readiness](github-pages-readiness.md),
 [deployment readiness](../development/deployment/README.md) and [MIT-0 license](../../LICENSE).
 
 Scope is frozen per the approved plan. This task adds the documentation under `docs/roadmap/` plus the approved
 minimum release-blocking license/notice fixes (2026-12-26): complete runtime dependency coverage in
 `THIRD_PARTY_NOTICES.md` and a minimal `vite.config.ts` plugin that emits `LICENSE` and `THIRD_PARTY_NOTICES.md`
-into `dist/`. No new dependency, product feature or product-code behaviour is added. Preview is **N/A** because the
-changed output is Markdown documentation and two build-emitted static notice files, with no rendered app, browser
-route or runtime behaviour change. Browser smoke below is release verification evidence run by the Coder, not
-product preview and not an independent Tester verdict.
+into `dist/`. No new dependency, product feature, refactor or product-code behaviour is added. Preview is **N/A**
+because the changed output is Markdown documentation and two build-emitted static notice files, with no rendered
+app, browser route or runtime behaviour change. The production static preview and the browser smoke evidence in
+merged integration PRs are release verification evidence, not product preview and not an independent Tester
+verdict; this refresh did not rerun headless browser smoke at this head.
 
-## Checks run at PR #140 license/notice-fix head (`2026-12-26`, on candidate `1cd0035`)
+## Checks run at PR #140 refreshed head (2026-12-26, on candidate `27f4edf` / merge `d9a2e48`)
 
-Product source and `package.json`/`package-lock.json` are unchanged from candidate `1cd0035`. The checks below were
-run at this PR head (2026-12-26) unless a row explicitly records earlier evidence carried from `1cd0035`.
+Product source and `package.json`/`package-lock.json` are unchanged from merged `main` at `27f4edf` and unchanged
+since candidate `1cd0035` (verified); the PR branch differs from `origin/main` only by the approved
+`THIRD_PARTY_NOTICES.md` and `vite.config.ts` fix plus the three `docs/roadmap/` documents. The checks below were
+run at this refreshed head (2026-12-26) unless a row explicitly records earlier evidence not rerun here.
 
 | Check | Exact command | Result |
 | --- | --- | --- |
-| Clean install | `npm ci` | **pass at `1cd0035`** — 369 packages added, 376 audited, 0 vulnerabilities; pre-existing npm `allow-scripts` warnings for `bufferutil`, `ccxt`, `fsevents`. **Not rerun at this head**: `package.json` and `package-lock.json` are unchanged and the installed tree matches the lock (verified by the dependency and license audits below). |
+| Clean install | `npm ci` | **pass at `1cd0035`; not rerun at this head** — `package.json` and `package-lock.json` are unchanged since `1cd0035` and the installed tree matches the lock (verified by the dependency, audit and license scans below). Prior run: 369 packages added, 376 audited, 0 vulnerabilities; pre-existing npm `allow-scripts` warnings for `bufferutil`, `ccxt`, `fsevents`. |
 | App typecheck | `npm run typecheck` | **pass** at this head (`tsc --noEmit`, exit 0). |
 | Connector typecheck | `npm run typecheck:connector` | **pass** at this head (strict standalone `tsc`, exit 0). |
-| Production build | `npm run build` | **pass** at this head (`tsc --noEmit && vite build`, built in 333–420 ms across two runs, `dist/` 1.8 MB). Output: `index-*.js` 507.99 kB raw / 151.89 kB gzip; lazy `lightweight-charts.production-*.js` 195.53 kB / 62.82 kB gzip; lazy `binanceusdm-*.js` 852.57 kB / 175.44 kB gzip; CSS 41.23 kB / 8.44 kB gzip. Existing warnings only: Vite externalized `crypto` for CCXT and chunk-size > 500 kB. Lazy chunks remain separate. |
-| Emitted notice files | `cmp LICENSE dist/LICENSE`; `cmp THIRD_PARTY_NOTICES.md dist/THIRD_PARTY_NOTICES.md`; `find dist -maxdepth 2 -type f` | **pass** — both `cmp` exit 0 (byte-identical); `dist/` includes `LICENSE` (0.90 kB) and `THIRD_PARTY_NOTICES.md` (36.45 kB). |
-| Deterministic tests | `for f in $(git ls-files '*.test.ts'); do node "$f" \|\| exit 1; done` | **pass** at this head — **64/64** test files, 0 failures. No aggregate npm test script exists; each suite is run directly with Node 24 type stripping. Final candidate expected to reach 66/66 after `#136`/PR #139 adds two drawing test files. |
+| Production build | `npm run build` | **pass** at this head (`tsc --noEmit && vite build`, built in 319 ms, `dist/` 1.9 MB). Output: `index-*.js` 565.91 kB raw / 168.35 kB gzip; lazy `lightweight-charts.production-*.js` 195.53 kB / 62.82 kB gzip; lazy `binanceusdm-*.js` 852.57 kB / 175.44 kB gzip; `browser-*.js` 4.09 kB / 2.13 kB gzip; CSS 41.40 kB / 8.47 kB gzip; seven Inter font files. Existing warnings only: Vite externalized `crypto` for CCXT and chunk-size > 500 kB. Lazy chunks remain separate. |
+| Emitted notice files | `cmp LICENSE dist/LICENSE`; `cmp THIRD_PARTY_NOTICES.md dist/THIRD_PARTY_NOTICES.md`; `find dist -maxdepth 2 -type f` | **pass** — both `cmp` exit 0 (byte-identical); `dist/LICENSE` 901 B, `dist/THIRD_PARTY_NOTICES.md` 36,458 B at the artifact root; `dist/` also holds `index.html`, hashed JS/CSS/font assets and no `CNAME` or `404.html`. |
+| Deterministic tests | `for f in $(git ls-files '*.test.ts'); do node "$f" \|\| exit 1; done` | **pass** at this head — **66/66** test files, 0 failures. No aggregate npm test script exists; each suite is run directly with Node 24 type stripping. Final candidate is expected to reach at least **67/67** after `#137`/PR #143 adds `tools/chart/layerRuntime.test.ts` (PR #143 record reports 67/67 at its head, not independently rechecked here). |
 | Whitespace / patch hygiene | `git diff --check` | **pass** (exit 0). |
-| Scope diff | `git diff --name-only origin/main...HEAD` | **pass** — the three `docs/roadmap/` documents, `THIRD_PARTY_NOTICES.md` and `vite.config.ts` only (approved minimum license/notice fix; threshold exception recorded on #55/PR #140 with actual files/net). |
-| Protected files unchanged | `git diff --quiet origin/main -- LICENSE package.json package-lock.json .github/workflows/pages.yml docs/development/deployment/README.md` | **pass** (exit 0). `LICENSE` remains MIT-0 and byte-identical; no package, lock, workflow, deployment-doc or application-source change. |
-| Dependency tree | `npm ls --all --omit=dev`; `npm ls --depth=0 --omit=dev` | **pass** (both exit 0). One `UNMET OPTIONAL DEPENDENCY utf-8-validate` platform entry; no invalid, extraneous or missing required packages. |
-| Vulnerability audit | `npm audit --json` | **pass** — 0 info/low/moderate/high/critical vulnerabilities. |
+| Scope diff | `git diff --name-only origin/main` | **pass** — only the three `docs/roadmap/` documents, `THIRD_PARTY_NOTICES.md` and `vite.config.ts` (approved minimum license/notice fix; threshold exception recorded on #55/PR #140 with actual files/net). `LICENSE` unchanged. |
+| Protected files unchanged | `git diff --quiet origin/main -- LICENSE package.json package-lock.json .github/workflows/pages.yml docs/development/deployment/README.md` | **pass** (exit 0). `LICENSE` remains MIT-0 and byte-identical (`13521ede5e800dc21d3ca6add23071ad2ae581ff` blob; SHA-256 `69f2f0b6e01a1045173e64c789a5345cc6fada30813b4f8e9ea0857a3262ddb7` in root and `origin/main`); no package, lock, workflow, deployment-doc or application-source change on this branch. |
+| Dependency tree | `npm ls --all --omit=dev`; `npm ls --depth=0 --omit=dev` | **pass** (both exit 0). Only the expected `UNMET OPTIONAL DEPENDENCY utf-8-validate@>=5.0.2` platform entry; no invalid, extraneous or missing required packages. |
+| Vulnerability audit | `npm audit --json` | **pass** — 0 info/low/moderate/high/critical vulnerabilities (total 0). |
 | Runtime license audit | Node scan of `package-lock.json` and installed package metadata for non-dev packages | **pass** — 116 runtime packages: 101 MIT, 11 ISC, 2 Apache-2.0 (`class-variance-authority`, `lightweight-charts`), 1 OFL-1.1 (`@fontsource-variable/inter`), 1 0BSD (`tslib`); 0 missing license fields; no copyleft license. |
-| Third-party notices coverage | Automated check that all 116 runtime packages appear in `THIRD_PARTY_NOTICES.md` with installed versions and license texts | **pass** — all 116 packages covered (101 MIT rows verified); Apache 2.0, OFL 1.1, 0BSD and ISC texts present; existing Bklit UI, D3 and TradingView Lightweight Charts sections and NOTICE attribution preserved unchanged. |
-| License/notice files and chart attribution | `rg -n "data-chart-attribution\|TRADINGVIEW_URL\|ATTRIBUTION_TEXT\|attributionLogo: true" tools/candlestick/CandlestickChartTool.tsx THIRD_PARTY_NOTICES.md`; grep built bundle and `dist/THIRD_PARTY_NOTICES.md` for attribution text and URL; upstream NOTICE comparison | **pass** — attribution text and `https://www.tradingview.com/` URL present in built JS and emitted notices; existing chart attribution link unchanged. |
-| Docs link/anchor/content assertions | Temporary uncommitted Node checker run from the repository root: resolves every relative Markdown link and heading anchor in `docs/roadmap/*.md` (including links into `THIRD_PARTY_NOTICES.md`), and asserts required release, license/notice-fix, dist-copy, Pages and final-refresh phrases | **pass** — all links/anchors resolved; see results recorded on the PR for this head. |
-| Production preview static check | `./node_modules/.bin/vite preview --host 127.0.0.1 --port 4187 --strictPort` + HTTP GET `/`, `/LICENSE`, `/THIRD_PARTY_NOTICES.md`, built JS/CSS assets | **pass** — served the current `dist/index.html`, byte-identical `/LICENSE` and `/THIRD_PARTY_NOTICES.md`, assets HTTP 200; port 4187 closed. Vite preview's SPA fallback returns 200 for an unknown path; GitHub Pages serves its 404 as described in the Pages readiness doc. |
-| Browser smoke | Headless Chromium 156.0.8078.80 over CDP flows at `1cd0035` (dev server and production preview) | **not rerun at this head** — app source and lazy chunk boundaries are unchanged; prior recorded smoke at `1cd0035` reached **Live** KPI Card and Candlestick Chart flows with real Binance public data, visible TradingView attribution link and 0 console/page/network/HTTP errors. This is earlier Coder evidence, not an independent Tester verdict. |
-| Workflow/Pages live checks | Read-only GitHub API lookups at `1cd0035`: Pages site lookup, `pages.yml` workflow run list, repository visibility, target repository lookup | **pass (read-only, not rerun here)** — Pages API returned 404 (not enabled), `pages.yml` has no runs (unexecuted), repository `0xAnre/0xViz` is public, target `0xViz/0xviz.github.io` not resolvable. No transfer, rename, Pages change, workflow dispatch, deployment, release or tag performed. |
-| Final candidate verification / fresh Tester + Reviewer 2 verdicts | After `#136`/`#137`/`#129`/`#130` merge and `#77` sanitizer fix | **not run** — required before merge. |
+| Third-party notices coverage | Automated check that all 116 runtime packages appear in `THIRD_PARTY_NOTICES.md` with installed versions and license texts | **pass** — all 116 packages covered, 0 missing; 101 MIT rows verified; Apache-2.0, OFL-1.1, 0BSD, ISC and Lucide texts present; existing Bklit UI, D3 and TradingView Lightweight Charts sections and NOTICE attribution preserved unchanged. |
+| License/notice files and chart attribution | `rg -n "data-chart-attribution\|TRADINGVIEW_URL\|ATTRIBUTION_TEXT\|attributionLogo: true" tools/candlestick/CandlestickChartTool.tsx THIRD_PARTY_NOTICES.md`; `grep -RIl "TradingView Lightweight Charts" dist`; `grep -RIl "https://www.tradingview.com/" dist` | **pass** — attribution text and `https://www.tradingview.com/` URL present in built `dist/assets/index-*.js` and `dist/THIRD_PARTY_NOTICES.md`; source attribution link with `rel="noopener noreferrer"` and `attributionLogo: true` unchanged. |
+| Docs link/anchor/content assertions | Temporary uncommitted Node checker run from the repository root: resolves every relative Markdown link and heading anchor in `docs/roadmap/*.md` (including links into `THIRD_PARTY_NOTICES.md` and deployment guides), and asserts required license/notice-fix, dist-copy, Pages, pending-integration, known-limitation and final-refresh phrases | **pass** — 36 relative links (3 with heading anchors) resolved with 0 errors; required license/notice-fix, dist-copy, Pages, pending-integration, known-limitation and final-refresh phrases present; no machine path or secret pattern in the changed files. |
+| Production preview static check | `./node_modules/.bin/vite preview --host 127.0.0.1 --port 4187 --strictPort` + HTTP GET `/`, `/LICENSE`, `/THIRD_PARTY_NOTICES.md`, built JS/CSS assets | **pass** — served `dist/index.html` byte-identically; `/LICENSE` and `/THIRD_PARTY_NOTICES.md` byte-identical to repository files; built `assets/index-*.js` and `assets/index-*.css` served byte-identically with HTTP 200; unknown deep path returned 200 through Vite preview's SPA fallback (GitHub Pages serves its 404 as documented); port 4187 confirmed closed. |
+| Bundle / lazy boundary check | Static runtime-import scan of source (`rg`) plus the production build chunk list and the built-in tests asserting no static chart-library import and dynamic/lazy imports | **pass** — chart library appears only as `import type` and dynamic `import('lightweight-charts')`; CCXT appears only through lazy dynamic imports via the shared loader; build emits separate lazy `lightweight-charts.production-*.js` and `binanceusdm-*.js` chunks; `index.html` references only the index JS/CSS; no new chunk set beyond the existing assets. |
+| Pages workflow static assertions | Node/static check over `.github/workflows/pages.yml` | **pass** — manual-only `workflow_dispatch` with no `push`/`pull_request`/`pull_request_target`/`schedule`/`release`/`tag` triggers; minimal `contents: read`, `pages: write`, `id-token: write` permissions; `github-pages` environment with deploy output URL; `pages` concurrency with `cancel-in-progress: false`; pinned actions (`checkout@v7`, `setup-node@v7`, `configure-pages@v6`, `upload-pages-artifact@v5`, `deploy-pages@v5`); Node 22 + `npm ci`; `path: dist`; `persist-credentials: false`; no secrets or untrusted `run` inputs. Workflow unchanged versus `origin/main` (`git diff --quiet` exit 0). |
+| Pages/workflow read-only live checks | Read-only GitHub API lookups at this refresh: repository metadata, Pages site lookup, `pages.yml` workflow run list, target repository lookup, organization lookup | **pass (read-only)** — repository `0xAnre/0xViz` is public with default branch `main`; Pages API returned 404 (not enabled); `pages.yml` run list total_count 0 (never executed); target `0xViz/0xviz.github.io` returned 404 (not resolvable); `0xViz` organization lookup returned 404 / not resolvable in this environment (the organization API also notes an `admin:org` scope requirement for some organization data). No transfer, rename, Pages enablement, workflow run, publish, release or tag was performed. |
+| Browser smoke | Headless Chromium CDP flows at earlier candidate `1cd0035` and merged integration PRs `#139`/`#141`/`#143` preview evidence at their own heads | **not rerun at this refreshed head** — this refresh ran the production static preview above only. Earlier Coder smoke at `1cd0035` reached **Live** KPI Card and Candlestick Chart with real Binance public data, visible TradingView attribution link and 0 errors; merged PRs `#139` (`#136`), `#141` (`#130`), `#142` (`#77`) and open PR #143 (`#137`) carry their own browser preview evidence at their respective heads, not independently re-verified by this refresh. Final Tester must reproduce browser verification at the final candidate head; Coder evidence only, not an independent Tester verdict. |
+| Hosted preview | N/A — docs/static-notice build output only; no rendered UI, browser route or runtime behaviour change. Production preview static GET above checks emitted files. | **not run** (N/A) |
+| Final candidate verification / fresh Tester + Reviewer 2 verdicts | After `#137` and `#129` merge | **not run** — required before merge. |
 
-Re-run the commands above, the emitted-notice `cmp` checks, the browser smoke flows, and the docs assertions at the
-final candidate head after all remaining integrations merge. Do not carry these Coder results forward as final
-Tester or Reviewer verdicts.
+Re-run the commands above, the emitted-notice `cmp` checks, the docs assertions and the applicable browser smoke
+and performance checks at the final candidate head after `#137` and `#129` merge. Do not carry these Coder
+results forward as final Tester or Reviewer verdicts.
 
 ## Functionality
 
 - [x] Shell, Canvas/Container placement, persisted layout, Workspace navigation, seven-theme appearance, Widget
-  Library/My Widgets, compatibility warnings, sharing/import/export and Capabilities catalog merged at `1cd0035`.
-- [x] KPI Card, Trades Table, Candlestick Chart with seven indicators and the shared data engines merged at
-  `1cd0035`; real Binance public Trades and Candles smoke-verified by the Coder on dev and production preview.
-- [ ] Drawing tools integrated into the chart (`#136`/PR #139 open).
-- [ ] Chart layers integrated into the chart (`#137` pending).
-- [ ] Connector runtime selection across shared engines/tools/chart (`#129` pending; only Binance verified in
-  browser smoke at this candidate; chart exchange menu currently lists `binance-usdm` and `hyperliquid`).
-- [ ] Liquidations Table Tool registration, Container hosting and BTC Liquidations Table preset compatibility
-  (`#130` pending; currently missing-module and VWAP Workspace layer/drawing runtime depends on `#136`/`#137`).
+  Library/My Widgets, compatibility warnings, sharing/import/export and Capabilities catalog merged at `27f4edf`.
+- [x] KPI Card, Trades Table, Candlestick Chart with seven indicators and shared data engines merged; #135 indicators
+  validated; real Binance public Trades and Candles were smoke-verified by the Coder at the earlier candidate.
+- [x] Drawing tools integrated into the chart (`#136` / PR #139 merged at `febdc27`): all four DrawingTools (Line,
+  Rectangle, Anchored VWAP, Fixed Range Volume Profile) are in the chart Tools menu and runtime with overlay
+  rendering, handle editing, visibility/lock/settings/delete, chart-instance persistence, price-scale redraw and
+  bounded hit testing. Deterministic drawing/drawingRuntime/scene/chart/candlestick suites pass at this head; PR #139
+  carries browser preview evidence at its head.
+- [ ] Chart layers integrated into the chart (`#137` / PR #143 open at `77b490d9b706bc79c8f79e004858b7fa8c07516d`;
+  Reviewer 2 APPROVE and independent Tester verification in progress at that head; not merged at `27f4edf`).
+- [ ] Connector runtime selection across shared engines/tools/chart (`#129` open, Status Blocked awaiting `#137`
+  merge, no PR at this snapshot). At `27f4edf` shipped shared engines/tools still instantiate Binance; only Binance
+  runtime was exercised in the earlier browser smoke. MDV browser runtime stays excluded pending external
+  CORS/range approval.
+- [x] Liquidations Table Tool registration, Container hosting and BTC Liquidations Table / BTC VWAP Workspace
+  preset compatibility (`#130` / PR #141 merged at `5113aeb`): 27 registry records (4/6/7/4/6), Liquidations Table
+  hosted, BTC Liquidations Table 2/2 compatible and BTC VWAP Workspace 5/5 compatible through canonical validation;
+  `tools/liquidations-table` 59-assertion suite passes. Live row availability is a recorded limitation below.
+- [x] Sharing sanitizer/privacy release fix (`#77` / PR #142 merged at `27f4edf`): release-blocking gaps from the
+  `#55` pre-release record hardened with 537 deterministic assertions; residual non-blocking UI robustness notes
+  remain below.
 - [ ] Final fresh Tester verdict and Reviewer 2 verdict on the final candidate head.
 
 ## Performance evidence
@@ -79,11 +99,11 @@ with a Bklit-style Motion/Chart Context reference:
 
 **Evidence limitations, stated honestly:** these numbers come from PR #122's temporary harness and were not
 independently reproduced in full by the Tester (PR #122 merge record); that task also had no hosted or human
-visual preview. They are accepted PR evidence, not measurements taken at `1cd0035`. The `1cd0035` build sizes in
-the table above are reproducible build-log observations only, not a controlled benchmark. The plan sets no
-numeric budgets; final verification should compare blank Canvas, single KPI Card, paired KPI Card + Table and
-five-chart BTC VWAP Workspace scenarios with the same device, browser and inputs. Those final-candidate
-scenario comparisons remain **not run here**.
+visual preview. They are accepted PR evidence, not measurements taken at `27f4edf`. The build sizes in the table
+above are reproducible build-log observations only, not a controlled benchmark. The plan sets no numeric budgets;
+final verification should compare blank Canvas, single KPI Card, paired KPI Card + Table and five-chart BTC VWAP
+Workspace scenarios with the same device, browser and inputs. Those final-candidate scenario comparisons remain
+**not run here**.
 
 ## Simplicity, dependencies and license review
 
@@ -94,7 +114,7 @@ scenario comparisons remain **not run here**.
 - MIT-0 is retained: [LICENSE](../../LICENSE) is unchanged versus `origin/main` (MIT No Attribution, Copyright 2026
   0xAnre) and byte-identical in `dist/LICENSE` after the build.
 - Third-party attribution: [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md) preserves Bklit UI MIT
-  attribution, D3 module ISC notices and the required Lightweight Charts NOTICE, and now covers every runtime
+  attribution, D3 module ISC notices and the required Lightweight Charts NOTICE, and covers every runtime
   dependency and its license text.
 
 ## License and notices
@@ -108,7 +128,7 @@ scenario comparisons remain **not run here**.
 - [x] User-accessible chart attribution link: `CandlestickChartTool.tsx` renders
   `<a data-chart-attribution href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">` with
   the NOTICE text and enables `attributionLogo: true`; the built bundle contains that text and URL, and the
-  production browser smoke at `1cd0035` observed the link visible in the Candlestick Chart footer.
+  earlier production browser smoke observed the link visible in the Candlestick Chart footer.
 - [x] **Runtime notice coverage fixed (approved release-blocker fix, 2026-12-26):**
   [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md) now covers all **116 runtime packages** resolved by
   `package-lock.json` and `npm ls --all --omit=dev`: 101 MIT, 11 ISC, 2 Apache-2.0 (`class-variance-authority`,
@@ -119,9 +139,10 @@ scenario comparisons remain **not run here**.
   sections and attribution are preserved verbatim.
 - [x] **Notice files emitted into `dist/` (approved release-blocker fix, 2026-12-26):** the minimal `vite.config.ts`
   plugin `emit-license-notices` emits `LICENSE` and `THIRD_PARTY_NOTICES.md` as build assets. `cmp LICENSE
-  dist/LICENSE` and `cmp THIRD_PARTY_NOTICES.md dist/THIRD_PARTY_NOTICES.md` both exit 0; `dist/` contains
-  `LICENSE` (0.90 kB) and `THIRD_PARTY_NOTICES.md` (36.45 kB); existing aliases, React/Tailwind plugins and lazy
-  chunks are unchanged. The prepared `pages.yml` workflow uploads `dist/` as-is, so no workflow change is needed.
+  dist/LICENSE` and `cmp THIRD_PARTY_NOTICES.md dist/THIRD_PARTY_NOTICES.md` both exit 0 at this refreshed head;
+  `dist/` contains `LICENSE` (901 B) and `THIRD_PARTY_NOTICES.md` (36,458 B); existing aliases, React/Tailwind
+  plugins and lazy chunks are unchanged. The prepared `pages.yml` workflow uploads `dist/` as-is, so no workflow
+  change is needed.
 - [ ] **Out-of-scope stale doc text (reported, not edited):** `docs/development/deployment/README.md` still says the
   build does not copy `LICENSE` or `THIRD_PARTY_NOTICES.md` into `dist/`; that statement is now stale. Editing
   deployment docs is outside this task's approved file scope and requires a separate approved documentation
@@ -142,40 +163,61 @@ Known gaps/limitations (no edits outside `docs/roadmap/` here):
 - `docs/development/deployment/README.md` still records the pre-fix behavior that `LICENSE` and
   `THIRD_PARTY_NOTICES.md` are not copied into `dist/`; that statement is stale after this fix and was not edited
   because deployment docs are outside the approved file scope.
-- Final integration tasks `#136`/`#137`/`#129`/`#130` may require documentation updates once merged; refresh these
-  release docs and any user-facing coverage on the final candidate head.
+- Remaining integrations `#137`/`#129` may require documentation updates once merged; refresh these release docs
+  and any user-facing coverage on the final candidate head.
 
 ## Residual limitations and deferred items
 
-- **Live network:** all connectors fetch public data directly from the browser. Availability, rate limits, CORS
-  policies, websocket connectivity and geographic restrictions are external; at `1cd0035` only Binance public
-  data was browser-smoke-verified. Other connectors/engines are merged as modules but runtime selection is
-  pending `#129` and not live-verified end-to-end here.
-- **MDV optional personal service:** MDV is a read-only, keyless, optional independent connector for archived
-  order-book snapshots whose default origin is `http://127.0.0.1:8000`. On HTTPS GitHub Pages, insecure HTTP is
-  blocked as mixed content and the service would need an HTTPS endpoint with CORS permitted for the site origin
-  plus runtime configuration; Pages does not host or bundle MDV. Runtime integration is pending `#129`.
-- **Pending frozen-scope integrations:** `#136` drawing tools in chart, `#137` chart layers, `#129` multi-connector
-  runtime selection and `#130` Liquidations Table registration/presets are release-blocking until merged/verified.
-- **Sharing privacy and sanitizer review (pending `#77`):** the `#55` pre-release review record on PR #104 documents
-  allowlist/regex gaps (event-handler keys and free-text handler strings, free-text personal data/secrets, wallet
-  address regex case/format limits, custom-key market payloads, removed-field underreporting, Blob URL revocation
-  portability and input focus styling). The user approved the minimum sanitizer/privacy hardening and regression
-  tests on `#77` (2026-12-26, tracked separately from this PR); until `#77` is merged and verified, these must be
-  reviewed, fixed, or explicitly accepted by the user as a recorded risk before release readiness is declared
-  complete. This draft does not mark them accepted.
-- **Non-release-blocking defects deferred post-release:** the Capabilities catalog layer type-filter option
-  recorded on `#125`/`#134` is non-blocking and may be deferred; any other non-blocking cosmetic/style findings may
-  be deferred only if they are not release-blocking, and must be recorded on the Issue/PR. Release-blocking
-  findings are not deferred.
-- **Verification limits:** browser smoke and checks above are Coder-run local evidence only. No hosted preview,
-  human visual preview, independent Tester verdict or Reviewer verdict exists for this draft yet.
+- **Binance real forceOrder / CCXT 4.5.99 compatibility (known limitation, post-release follow-up):** installed
+  CCXT 4.5.99 returns forceOrder payloads without `baseValue`/`quoteValue` required by the existing Binance
+  connector normaliser, so the default Binance liquidation source may not deliver real events; the raw forceOrder
+  stream was also quiet during the PR #143 preview window and no BTCUSDT liquidation event arrived in the PR #141
+  12-second table preview. The Lighter liquidation path exercised the same shared engine/controller/chart
+  integration path in PR #143's preview; deterministic tests cover canonical Binance liquidation normalisation.
+  Per the user decision of 2026-12-26 this is recorded as a known limitation: no new task or pre-release fix round;
+  connector compatibility is a post-release follow-up and does **not** delay release.
+- **MarketLens chart adapter 8-largest-level cap (from pending `#137` / PR #143 record):** real MarketLens books
+  contain tens of thousands of levels (observed snapshot: 33,675 rows); the chart adapter caps each side to the 8
+  largest positions by quantity before the existing layer mapper builds candle-anchored series (keeping the chart
+  renderable without changing layer modules or tests), and layer status detail reports the bounded chart count.
+  This is in PR #143, not merged at `27f4edf`, and not verified by this refresh.
+- **CCXT quiet factory teardown note (from pending `#137` / PR #143 record):** the layer runtime passes quiet CCXT
+  exchange factories to the existing Hyperliquid/Lighter connectors so their asynchronous `unWatch*` sends do not
+  race the connector's immediate `close()` during teardown; `close()` remains the hard stop and the connectors
+  are unchanged. This is in PR #143, not merged at `27f4edf`, and not verified by this refresh.
+- **Live liquidation row availability:** the PR #141 browser preview opened the shipped Binance convergence stream
+  with no errors, but no BTCUSDT liquidation event arrived during the 12-second observation window, so the table
+  showed `Loading` with 0 rows; no synthetic or mocked browser data was used. The deterministic
+  `tools/liquidations-table` suite (59 assertions) covers row formatting, the bounded 100-row buffer, throttled
+  delivery, live/insufficient/error states, malformed drops and subscription lifecycle. Combined with the
+  forceOrder/CCXT limit and external event availability, live rows may be absent.
+- **MDV optional personal/independent service:** MDV is a read-only, keyless, optional independent connector for
+  archived order-book snapshots whose default origin is `http://127.0.0.1:8000`. On HTTPS GitHub Pages, insecure
+  HTTP is blocked as mixed content and the service would need an HTTPS endpoint with CORS permitted for
+  `https://0xviz.github.io` plus runtime configuration; Pages does not host or bundle MDV. Connector runtime
+  selection is pending `#129`; MDV browser runtime stays excluded until external CORS/range approval (INT-7), was
+  disabled in the KPI Card connector menu at the earlier candidate and is not live-verified.
+- **Pending frozen-scope integrations:** `#137` chart layers (PR #143 verification) and `#129` connector runtime
+  selection remain release-blocking until merged and verified. No other frozen-scope integration remains open.
+- **Deferred non-blocking CapabilitiesCatalog layer-filter option:** the existing `CapabilitiesCatalog` type
+  filter dropdown still offers only the four pre-existing types (`All types`, `Tool`, `Connector`, `Indicator`,
+  `Drawing Tool`) while the catalog lists, labels and renders all six layer entries; `ui/catalog/CapabilitiesCatalog.tsx`
+  remains unchanged. Recorded as a non-blocking follow-up on `#125`/`#134`.
+- **Deferred non-blocking sharing UI robustness notes (residual after `#77`/PR #142):** immediate Blob URL
+  revocation after anchor click is fragile outside Chromium, and the `sr-only` file input focus indication is not
+  surfaced on the wrapper; legacy v0 share envelope is defined only by PR #104 (no historical artifact validated).
+  No release-blocking sanitizer finding is open.
+- **Non-release-blocking defects deferred post-release:** any release-nonblocking defects may be deferred
+  post-release only when recorded; no release-blocking defect is deferred. Release-blocking findings are not
+  deferred.
+- **Verification limits:** the checks above are Coder-run local evidence at this refreshed head only, with no
+  hosted preview and no headless browser smoke rerun here. No fresh independent Tester verdict or Reviewer 2
+  verdict exists for this draft yet.
 
 ## Final-candidate refresh requirement
 
-Before the user decides merge, the final candidate must be synced after `#136`, `#137`, `#129` and `#130` merge
-(and `#77` sanitizer fix merged or explicitly risk-accepted), these release notes/checklist/Pages readiness docs
-refreshed to the final head, all required commands, tests (expect at least 66/66 test files after `#136`), browser
-smoke flows, applicable performance scenarios, license/notice/attribution audits, emitted-notice `cmp` checks and
-docs assertions rerun, and fresh **Tester** and **Reviewer 2** verdicts obtained on the same final PR head. Until
-then the release is **NOT MERGE-READY**.
+Before the user decides merge, the final candidate must be synced after `#137` and `#129` merge, these release
+notes/checklist/Pages readiness docs refreshed to the final head, all required commands, tests (expect at least
+67/67 test files after `#137`), browser smoke flows, applicable performance scenarios, license/notice/attribution
+audits, emitted-notice `cmp` checks, docs assertions and scope/protected-file checks rerun, and fresh **Tester**
+and **Reviewer 2** verdicts obtained on the same final PR head. Until then the release is **NOT MERGE-READY**.

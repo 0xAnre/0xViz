@@ -1,9 +1,10 @@
 # 0xViz GitHub Pages Readiness — `https://0xviz.github.io`
 
-**Snapshot:** `2026-12-26`, candidate `1cd0035031f6c67f529b35ce02d8c056e795be16` with the approved minimum
-license/notice fixes applied at the PR #140 head. This document records readiness only. **No repository transfer or
-rename, organization change, Pages enablement, workflow dispatch, live deployment, release/tag publication or
-credential handling has been performed.** See
+**Snapshot:** `2026-12-26`, candidate `27f4edf02e7efd17196d8f6dfb8cea93a6c8d710` on `main`; PR #140 branch
+refreshed by merging `origin/main` (merge commit `d9a2e48b5827028555b87a514882f17a05a43a1a`) and updating these
+readiness documents. The approved minimum license/notice fixes are applied at the PR #140 head. This document
+records readiness only. **No repository transfer or rename, organization change, Pages enablement, workflow
+dispatch, live deployment, release/tag publication or credential handling has been performed.** See
 [release notes](release-notes.md), [release readiness checklist](release-readiness-checklist.md) and the detailed
 [GitHub Pages deployment readiness](../development/deployment/README.md) preparation (`#54` / PR #121).
 
@@ -19,45 +20,62 @@ from a subpath (and would require a Vite `base` change), not the target root URL
 organization and rename to `0xviz.github.io` require separate explicit user approval and a separately approved task
 because they affect remotes, clone URLs, issue/PR links, settings and documentation references.
 
-## Read-only status checks at snapshot
+## Read-only status checks at refreshed snapshot
+
+Checked read-only via GitHub API while refreshing these docs:
 
 - Current repository `0xAnre/0xViz`: public, default branch `main`.
 - GitHub Pages API lookup for `0xAnre/0xViz`: HTTP 404 — Pages is **not enabled**.
-- Workflow run list for `.github/workflows/pages.yml`: empty — the workflow has never been dispatched or executed.
-- Target repository `0xViz/0xviz.github.io`: not resolvable from this environment — the target repository does not
-  exist or is not accessible; the organization/repository prerequisite is not met.
-- No transfer, rename, Pages enablement, workflow run, publish, tag or release was performed.
+- Workflow run list for `.github/workflows/pages.yml`: total count 0, no runs — the workflow has never been
+  dispatched or executed.
+- Target repository `0xViz/0xviz.github.io`: HTTP 404 — not resolvable from this environment; the target repository
+  does not exist or is not accessible, so the organization/repository prerequisite is not met.
+- Organization lookup for `0xViz`: HTTP 404 / not resolvable in this environment (the organization API also
+  reports that an `admin:org` scope would be required to request some organization data). The `0xViz` organization
+  and `0xviz.github.io` repository prerequisite is not confirmed accessible and is not created or changed here.
+- No transfer, rename, Pages enablement, workflow run, publish, tag or release was performed. Workflow file
+  `.github/workflows/pages.yml` is unchanged versus `origin/main` (`git diff --quiet` exit 0).
 
 ## Build artifact and static hosting behavior
 
 - Build command: `npm ci` then `npm run build` (`tsc --noEmit && vite build`), writing static HTML, JS, CSS and font
-  assets to `dist/` (1.8 MB at the PR #140 license/notice-fix head; same 1.8 MB at `1cd0035`). The build needs no
-  backend, server runtime, environment variable, secret or extra dependency. `dist/` is Git-ignored and not
-  committed; the workflow uploads `dist/` as the Pages artifact.
-- Emitted notice files: the minimal `vite.config.ts` plugin `emit-license-notices` emits `LICENSE` and
-  `THIRD_PARTY_NOTICES.md` into `dist/` as static assets (0.90 kB and 36.45 kB). `cmp LICENSE dist/LICENSE` and
-  `cmp THIRD_PARTY_NOTICES.md dist/THIRD_PARTY_NOTICES.md` both exit 0, so the Pages artifact now carries the
-  MIT-0 license and the complete third-party notices without any workflow change.
+  assets to `dist/` (1.9 MB at the refreshed head; `dist/` is Git-ignored and not committed). The build needs no
+  backend, server runtime, environment variable, secret or extra dependency. The prepared workflow uploads
+  `dist/` as the Pages artifact.
+- Refreshed build-log observations at this head: `dist/index.html`, root `LICENSE` and `THIRD_PARTY_NOTICES.md`,
+  hashed CSS (41.40 kB raw / 8.47 kB gzip) and JS entry (565.91 kB raw / 168.35 kB gzip), separate lazy
+  `lightweight-charts.production-*.js` (195.53 kB / 62.82 kB gzip) and `binanceusdm-*.js` (852.57 kB / 175.44 kB
+  gzip), a `browser-*.js` chunk (4.09 kB / 2.13 kB gzip) and seven Inter font files. Only existing non-failing
+  build warnings remain: Vite externalized `crypto` for CCXT and a >500 kB chunk-size notice for the lazy CCXT
+  chunk.
+- Emitted notice files: the minimal `vite.config.ts` plugin `emit-license-notices` emits `LICENSE` (901 B) and
+  `THIRD_PARTY_NOTICES.md` (36,458 B) into `dist/` as static assets. `cmp LICENSE dist/LICENSE` and
+  `cmp THIRD_PARTY_NOTICES.md dist/THIRD_PARTY_NOTICES.md` both exit 0, so the Pages artifact carries the MIT-0
+  license and the complete third-party notices without any workflow change. Production static preview verified
+  `/`, `/LICENSE`, `/THIRD_PARTY_NOTICES.md` and built assets served byte-identically, with port 4187 closed after
+  the check.
 - Base path: `vite.config.ts` sets no `base`, so Vite uses root `/`, matching the organization Pages site at
   `https://0xviz.github.io`. No Vite change is needed for this target.
 - HTTPS/no custom DNS: `https://0xviz.github.io` is the GitHub Pages `github.io` host. No custom domain, `CNAME`
   or DNS change is assumed; GitHub provisions HTTPS for the site and **Enforce HTTPS** must be kept enabled when
-  Pages is enabled. Any custom domain/DNS/certificate change requires separate explicit approval.
+  Pages is enabled. Any custom domain/DNS/certificate change requires separate explicit approval. `dist/` contains
+  no `CNAME` or `404.html` file.
 - SPA/404 assessment: the app has one HTML entry (`index.html`) and no client-side URL routes; layouts and settings
   live in browser `localStorage`. Reloading `/` works, generated assets resolve under root `/`, and an unknown deep
-  path returns GitHub Pages' 404. No SPA rewrite or `404.html` fallback is required for the current app; revisit only
-  if client-side routing is introduced later.
+  path returns GitHub Pages' 404 (Vite preview's SPA fallback returns 200 locally, as noted in the checklist). No
+  SPA rewrite or `404.html` fallback is required for the current app; revisit only if client-side routing is
+  introduced later.
 
 ## Prepared manual-only workflow
 
 [`.github/workflows/pages.yml`](../../.github/workflows/pages.yml) is merged but **unexecuted** and publishes nothing
-by itself.
+by itself. Static assertions against the workflow at this refresh passed:
 
 - Trigger: `workflow_dispatch` only (manual); no `push`, branch, tag, schedule, release or pull request trigger, so
   merging cannot deploy. Each live run requires separate user approval; after explicit approval, adding a
   `push`-to-`main` trigger requires its own approved workflow change.
 - Minimal permissions: `contents: read`, `pages: write`, `id-token: write` only; job environment `github-pages` with
-  deployment URL from the `actions/deploy-pages` output.
+  deployment URL from the `actions/deploy-pages` step output.
 - Concurrency: group `pages`, `cancel-in-progress: false`; Node.js `22` with npm cache keyed by the lockfile and
   `npm ci`.
 - Pinned actions: `actions/checkout@v7` (`persist-credentials: false`), `actions/setup-node@v7`,
@@ -72,9 +90,15 @@ MDV (Market Data Vault) is an **optional personal/independent service**, not hos
 connector for archived BTCUSDT order-book snapshots defaults to `http://127.0.0.1:8000`, is read-only and keyless,
 and would require an HTTPS endpoint with CORS allowed for `https://0xviz.github.io` (plus runtime origin
 configuration) because browsers block insecure `http://` requests from an HTTPS page as mixed content. Connector
-runtime selection is pending `#129`; at this candidate MDV is disabled in the KPI Card connector menu and is not
-live-verified. Other connectors fetch public exchange/provider APIs directly from the browser, subject to provider
-availability, rate limits, CORS and geographic restrictions.
+runtime selection is pending `#129`; MDV browser runtime is excluded until external CORS/range approval (INT-7), was
+disabled in the KPI Card connector menu at the earlier candidate and is not live-verified. Other connectors fetch
+public exchange/provider APIs directly from the browser, subject to provider availability, rate limits, CORS and
+geographic restrictions.
+
+Live-liquidation availability on the published site is also subject to the recorded Binance forceOrder / CCXT
+4.5.99 `baseValue`/`quoteValue` compatibility limitation(s) in the [release notes](release-notes.md) and
+[release readiness checklist](release-readiness-checklist.md); this is a recorded post-release connector
+follow-up and does not delay release.
 
 ## License and notices on the published site
 
