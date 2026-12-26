@@ -13,11 +13,13 @@ export function ChartMenu({ name, label, value, options, disabled, disabledReaso
     </select>
   )
 }
-export interface LayerSurfaceItem { readonly id: string; readonly label: string; readonly placement: 'overlay' | 'pane'; readonly visible: boolean; readonly paneOrder?: number; readonly seriesCount: number; readonly status?: string; readonly statusLabel?: string; readonly statusMessage?: string; readonly parameters?: readonly IndicatorParameterDefinition[]; readonly settings?: AnalysisSettings }
+export interface LayerSourceOption { readonly value: string; readonly label: string; readonly disabled?: boolean }
+export interface LayerSourceSelect { readonly label?: string; readonly value: string; readonly options: readonly LayerSourceOption[]; readonly onChange: (value: string) => void; readonly disabled?: boolean }
+export interface LayerSurfaceItem { readonly id: string; readonly label: string; readonly placement: 'overlay' | 'pane'; readonly visible: boolean; readonly paneOrder?: number; readonly seriesCount: number; readonly status?: string; readonly statusLabel?: string; readonly statusMessage?: string; readonly statusDetail?: string; readonly source?: string; readonly sourceSelect?: LayerSourceSelect; readonly parameters?: readonly IndicatorParameterDefinition[]; readonly settings?: AnalysisSettings }
 export interface LayerSurfaceProps { readonly items: readonly LayerSurfaceItem[]; readonly onToggle: (id: string, visible: boolean) => void; readonly onMove: (id: string, direction: 'up' | 'down') => void; readonly onRemove: (id: string) => void; readonly onSetting?: (id: string, key: string, value: string | number | boolean) => void }
 const ICON_BUTTON = 'inline-flex size-3 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring'
 const FIELD_CLASS = 'h-4 min-w-0 rounded-sm border border-border bg-background px-1 text-[0.6rem] text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring'
-const STATUS_DOT: Readonly<Record<string, string>> = { live: 'bg-up', loading: 'bg-chart-2', error: 'bg-down', malformed: 'bg-down' }
+const STATUS_DOT: Readonly<Record<string, string>> = { live: 'bg-up', loading: 'bg-chart-2', error: 'bg-down', malformed: 'bg-down', unavailable: 'bg-chart-2', idle: 'bg-muted-foreground' }
 function LayerParameterControl({ layer, parameter, value, onSetting }: { layer: LayerSurfaceItem; parameter: IndicatorParameterDefinition; value: string | number | boolean | undefined; onSetting: (id: string, key: string, value: string | number | boolean) => void }) {
   const current = value ?? parameter.defaultValue, update = (next: string | number | boolean) => onSetting(layer.id, parameter.key, next)
   if (parameter.type === 'number') return (
@@ -135,11 +137,22 @@ export function LayerSurface({ items, onToggle, onMove, onRemove, onSetting }: L
               <span className="truncate" title={item.label}>{item.label}</span>
             </label>
             <span className="shrink-0 rounded-sm bg-muted px-1 text-muted-foreground">{item.placement === 'overlay' ? 'Overlay' : item.paneOrder === undefined ? 'Pane' : `Pane ${item.paneOrder}`}</span>
+            {item.source && <span data-layer-source="" title={item.source} className="min-w-0 max-w-[16rem] truncate text-muted-foreground">{item.source}</span>}
+            {item.sourceSelect && (
+              <label className="inline-flex shrink-0 items-center gap-0.5" title={item.sourceSelect.label ?? 'Layer source'}>
+                <span className="sr-only">{item.sourceSelect.label ?? 'Layer source'}</span>
+                <select data-layer-source-select="" aria-label={`${item.label} source`} value={item.sourceSelect.value} disabled={item.sourceSelect.disabled} className={FIELD_CLASS} onChange={(event) => item.sourceSelect?.onChange(event.target.value)}>
+                  {item.sourceSelect.options.map((option) => <option key={option.value} value={option.value} disabled={option.disabled}>{option.label}</option>)}
+                </select>
+              </label>
+            )}
             {item.statusLabel && (
               <span data-layer-status={item.status ?? 'empty'} title={item.statusMessage} className="inline-flex shrink-0 items-center gap-0.5 text-muted-foreground">
                 <span aria-hidden="true" className={`inline-block size-1.5 rounded-full ${STATUS_DOT[item.status ?? ''] ?? 'bg-muted-foreground'}`} />{item.statusLabel}
               </span>
             )}
+            {item.statusMessage && <span data-layer-message="" title={item.statusMessage} className="min-w-0 max-w-[18rem] truncate text-muted-foreground">{item.statusMessage}</span>}
+            {item.statusDetail && <span data-layer-detail="" title={item.statusDetail} className="min-w-0 max-w-[18rem] truncate text-muted-foreground">{item.statusDetail}</span>}
             {item.placement === 'pane' && (<>
               <button type="button" data-layer-move="up" aria-label={`Move ${item.label} up`} className={ICON_BUTTON} onClick={() => onMove(item.id, 'up')}>↑</button>
               <button type="button" data-layer-move="down" aria-label={`Move ${item.label} down`} className={ICON_BUTTON} onClick={() => onMove(item.id, 'down')}>↓</button>

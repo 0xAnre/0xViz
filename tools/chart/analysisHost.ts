@@ -1,7 +1,7 @@
 import { useCallback, useSyncExternalStore } from 'react'
-import type { IChartApi, IPaneApi, ISeriesApi, MouseEventParams, SeriesType, Time, UTCTimestamp } from 'lightweight-charts'
+import type { IChartApi, IPaneApi, ISeriesApi, ISeriesMarkersPluginApi, MouseEventParams, SeriesMarker, SeriesType, Time, UTCTimestamp } from 'lightweight-charts'
 import type { AnalysisSeries, AnalysisSeriesDescriptor, Drawing, DrawingPoint, DrawingSelection, DrawingTool } from '../../contracts/index.ts'
-import { appendDrawingAnchor, movePaneLayer, orderedPaneSlots, seriesForDescriptor, toAnalysisChartData, type ChartLayerSeries } from './chartHost.ts'
+import { appendDrawingAnchor, movePaneLayer, orderedPaneSlots, seriesForDescriptor, toAnalysisChartData, type ChartLayerSeries, type ChartMarker } from './chartHost.ts'
 type LightweightChartsModule = typeof import('lightweight-charts')
 export interface ChartDrawingViewState { readonly status: 'idle' | 'drawing' | 'ready' | 'error'; readonly message: string; readonly pendingAnchors: number; readonly persisted: number }
 export interface ChartAnalysisState { readonly layers: readonly ChartLayerSeries[]; readonly activeDrawingToolId: string; readonly drawings: readonly Drawing[]; readonly selection?: DrawingSelection; readonly drawingView: ChartDrawingViewState }
@@ -31,6 +31,12 @@ export function removeAnalysisLayer(instanceId: string, layerId: string): void {
 export function setAnalysisLayerSeries(instanceId: string, layerId: string, series: readonly AnalysisSeries[]): void {
   updateAnalysis(instanceId, (state) => state.layers.some((item) => item.attachment.id === layerId) ? { ...state, layers: state.layers.map((item) => item.attachment.id === layerId ? { ...item, series } : item) } : state)
 }
+export function setAnalysisLayerData(instanceId: string, layerId: string, descriptors: readonly AnalysisSeriesDescriptor[], series: readonly AnalysisSeries[]): void {
+  updateAnalysis(instanceId, (state) => state.layers.some((item) => item.attachment.id === layerId) ? { ...state, layers: state.layers.map((item) => item.attachment.id === layerId ? { ...item, descriptors, series } : item) } : state)
+}
+export function setAnalysisLayerMarkers(instanceId: string, layerId: string, markers: readonly ChartMarker[]): void {
+  updateAnalysis(instanceId, (state) => state.layers.some((item) => item.attachment.id === layerId) ? { ...state, layers: state.layers.map((item) => item.attachment.id === layerId ? { ...item, markers } : item) } : state)
+}
 export function setAnalysisLayerSetting(instanceId: string, layerId: string, key: string, value: string | number | boolean): void {
   updateAnalysis(instanceId, (state) => state.layers.some((item) => item.attachment.id === layerId) ? { ...state, layers: state.layers.map((item) => item.attachment.id === layerId ? { ...item, attachment: { ...item.attachment, settings: { ...item.attachment.settings, [key]: value } } } : item) } : state)
 }
@@ -51,7 +57,7 @@ export function setAnalysisDrawingState(instanceId: string, drawings: readonly D
     return { ...state, drawings, selection, activeDrawingToolId, drawingView }
   })
 }
-export interface AnalysisColors { readonly series: readonly string[]; readonly paneSeparator: string; readonly paneSeparatorHover: string; readonly lineWidth?: number }
+export interface AnalysisColors { readonly series: readonly string[]; readonly paneSeparator: string; readonly paneSeparatorHover: string; readonly lineWidth?: number; readonly layers?: Readonly<Record<string, readonly string[]>> }
 export interface ChartPaneSnapshot { readonly id: string; readonly index: number; readonly height: number }
 export interface ChartDrawingHost {
   toPoint(x: number, y: number): DrawingPoint | undefined; toPixel(point: DrawingPoint): { x: number; y: number } | undefined
@@ -67,10 +73,19 @@ const DEFAULT_COLORS: AnalysisColors = { series: ['#d4d4d8', '#a1a1aa', '#71717a
 export function createChartAnalysisHost(options: { chart: IChartApi; priceSeries: ISeriesApi<'Candlestick'>; lwc: LightweightChartsModule }): ChartAnalysisHost {
   const { chart, priceSeries, lwc } = options
   const layerPanes = new Map<string, IPaneApi<Time>>()
-  const entries = new Map<string, { api: ISeriesApi<SeriesType>; kind: AnalysisSeriesDescriptor['kind']; colorIndex: number }>()
+  const markerPlugins = new Map<string, ISeriesMarkersPluginApi<Time>>()
+  const entries = new Map<string, { api: ISeriesApi<SeriesType>; kind: AnalysisSeriesDescriptor['kind']; layerId: string; descriptorIndex: number; colorIndex: number }>()
   let colors = DEFAULT_COLORS, colorSequence = 0
   const lineWidth = (): 1 | 2 | 3 | 4 => { const width = Math.round(colors.lineWidth ?? 2); return (width >= 1 && width <= 4 ? width : 2) as 1 | 2 | 3 | 4 }
   const seriesColor = (index: number): string => colors.series[index % colors.series.length] ?? '#d4d4d8'
+  const layerPalette = (layerId: string): readonly string[] | undefined => colors.layers?.[layerId]
+  const layerColor = (layerId: string, descriptorIndex: number, fallbackIndex: number): string => {
+    const palette = layerPalette(layerId)
+    return palette && palette.length > 0 ? palette[descriptorIndex % palette.length] ?? '#d4d4d8' : seriesColor(fallbackIndex)
+  }
+  const toSeriesMarkers = (markers: readonly ChartMarker[]): SeriesMarker<Time>[] => markers.map((marker) => ({
+    time: Math.floor(marker.time / 1000) as UTCTimestamp, position: marker.position, shape: marker.shape, color: marker.color, price: marker.price, size: marker.size ?? 1,
+  }))
   const seriesKey = (layerId: string, key: string): string => `${layerId}:${key}`
   const seriesOptions = (kind: AnalysisSeriesDescriptor['kind'], color: string) => kind === 'area' ? { lineColor: color, topColor: color, bottomColor: color } : { color }
   const createApi = (kind: AnalysisSeriesDescriptor['kind'], color: string, pane: IPaneApi<Time> | undefined): ISeriesApi<SeriesType> => {
@@ -86,27 +101,41 @@ export function createChartAnalysisHost(options: { chart: IChartApi; priceSeries
     for (const [key, entry] of entries) if (!wantedKeys.has(key)) { chart.removeSeries(entry.api); entries.delete(key) }
     const wantedPanes = new Set(visible.filter((layer) => layer.attachment.placement === 'pane').map((layer) => layer.attachment.id))
     for (const [layerId, pane] of layerPanes) if (!wantedPanes.has(layerId)) { const index = pane.paneIndex(); layerPanes.delete(layerId); chart.removePane(index) }
-    for (const layer of visible) for (const descriptor of layer.descriptors) {
-      const key = seriesKey(layer.attachment.id, descriptor.key)
-      let entry = entries.get(key)
-      if (!entry) {
-        let pane: IPaneApi<Time> | undefined
-        if (layer.attachment.placement === 'pane') { pane = layerPanes.get(layer.attachment.id) ?? chart.addPane(true); layerPanes.set(layer.attachment.id, pane) }
-        const colorIndex = colorSequence++
-        entry = { api: createApi(descriptor.kind, seriesColor(colorIndex), pane), kind: descriptor.kind, colorIndex }; entries.set(key, entry)
-      }
-      entry.api.setData(toAnalysisChartData(seriesForDescriptor(layer, descriptor.key)) as never)
+    for (const layer of visible) {
+      const layerId = layer.attachment.id
+      layer.descriptors.forEach((descriptor, descriptorIndex) => {
+        const key = seriesKey(layerId, descriptor.key)
+        let entry = entries.get(key)
+        if (!entry) {
+          let pane: IPaneApi<Time> | undefined
+          if (layer.attachment.placement === 'pane') { pane = layerPanes.get(layerId) ?? chart.addPane(true); layerPanes.set(layerId, pane) }
+          const palette = layerPalette(layerId), colorIndex = palette && palette.length > 0 ? 0 : colorSequence++
+          entry = { api: createApi(descriptor.kind, layerColor(layerId, descriptorIndex, colorIndex), pane), kind: descriptor.kind, layerId, descriptorIndex, colorIndex }; entries.set(key, entry)
+        }
+        entry.api.setData(toAnalysisChartData(seriesForDescriptor(layer, descriptor.key)) as never)
+      })
     }
     const pricePane = priceSeries.getPane()
     orderedPaneSlots(layers).map((slot) => slot.price ? pricePane : layerPanes.get(slot.id)).filter((pane): pane is IPaneApi<Time> => Boolean(pane))
       .forEach((pane, target) => { if (pane.paneIndex() !== target) pane.moveTo(target) })
+    const markerLayerIds = new Set<string>()
+    for (const layer of visible) {
+      if (layer.markers === undefined) continue
+      const layerId = layer.attachment.id, markers = toSeriesMarkers(layer.markers)
+      markerLayerIds.add(layerId)
+      const existing = markerPlugins.get(layerId)
+      if (existing) existing.setMarkers(markers)
+      else markerPlugins.set(layerId, lwc.createSeriesMarkers(priceSeries, markers))
+    }
+    for (const [layerId, plugin] of markerPlugins) if (!markerLayerIds.has(layerId)) { try { plugin.detach() } catch { /* marker detach stays isolated */ } markerPlugins.delete(layerId) }
   }
   const applyColors = (nextColors: AnalysisColors) => {
     colors = nextColors
     for (const entry of entries.values()) {
+      const color = layerColor(entry.layerId, entry.descriptorIndex, entry.colorIndex)
       const options = entry.kind === 'histogram'
-        ? seriesOptions(entry.kind, seriesColor(entry.colorIndex))
-        : { ...seriesOptions(entry.kind, seriesColor(entry.colorIndex)), lineWidth: lineWidth() }
+        ? seriesOptions(entry.kind, color)
+        : { ...seriesOptions(entry.kind, color), lineWidth: lineWidth() }
       entry.api.applyOptions(options as never)
     }
   }
@@ -152,7 +181,11 @@ export function createChartAnalysisHost(options: { chart: IChartApi; priceSeries
     setPaneHeight: (layerId, height) => layerPanes.get(layerId)?.setHeight(height),
     panes: () => { const byPane = new Map<IPaneApi<Time>, string>(); for (const [id, pane] of layerPanes) byPane.set(pane, id); return chart.panes().map((pane) => ({ id: byPane.get(pane) ?? 'price', index: pane.paneIndex(), height: pane.getHeight() })) },
     drawing,
-    dispose() { chart.unsubscribeClick(handleClick); clickListeners.clear(); errorListeners.clear(); entries.clear(); layerPanes.clear() },
+    dispose() {
+      chart.unsubscribeClick(handleClick); clickListeners.clear(); errorListeners.clear(); entries.clear(); layerPanes.clear()
+      for (const plugin of markerPlugins.values()) { try { plugin.detach() } catch { /* marker detach stays isolated */ } }
+      markerPlugins.clear()
+    },
   }
 }
 const paneReaders = new Map<string, () => readonly ChartPaneSnapshot[]>()
