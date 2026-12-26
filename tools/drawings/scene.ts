@@ -142,19 +142,19 @@ export function summarizeDrawingScene(scene: DrawingSceneResult): DrawingSceneSu
   }
 }
 
-/** Context-aware geometry hit test: uses existing output helpers when candles are available and falls back to contract hitTest. */
+/** Context-aware geometry hit test: candle outputs are authoritative when candle context is supplied; contract hitTest applies only without candle context or when output computation throws. */
 export function hitTestDrawingGeometry(
-  drawing: Drawing, registry: DrawingToolRegistry, point: DrawingPoint, tolerance: number, candles: readonly Candle[] = [],
+  drawing: Drawing, registry: DrawingToolRegistry, point: DrawingPoint, tolerance: number, candles?: readonly Candle[],
 ): boolean {
   if (!drawing.visible) return false
   const tool = registry.forDrawing(drawing)
   if (!tool) return false
-  try {
-    if (drawing.toolId === ANCHORED_VWAP_IDENTITY.id && candles.length > 0 && hitTestAnchoredVwap(drawing, candles, point, tolerance)) return true
-  } catch { /* fall through to contract hit test */ }
-  try {
-    if (drawing.toolId === FRVP_IDENTITY.id && candles.length > 0 && hitTestFixedRangeVolumeProfile(drawing, candles, point, tolerance)) return true
-  } catch { /* fall through to contract hit test */ }
+  if (candles !== undefined && drawing.toolId === ANCHORED_VWAP_IDENTITY.id) {
+    try { return hitTestAnchoredVwap(drawing, candles, point, tolerance) } catch { /* fall back to contract hit test when output computation throws */ }
+  }
+  if (candles !== undefined && drawing.toolId === FRVP_IDENTITY.id) {
+    try { return hitTestFixedRangeVolumeProfile(drawing, candles, point, tolerance) } catch { /* fall back to contract hit test when output computation throws */ }
+  }
   try {
     return tool.hitTest(drawing, point, tolerance)
   } catch {

@@ -5,7 +5,7 @@ import { moduleRegistry } from '../../app/modules.ts'
 import type { IndicatorSubscription } from '../../engine/index.ts'
 import { ChartMenu, DrawingSurface, LayerSurface } from '../../ui/chart/ChartAnalysisUi'
 import { CHART_ANALYSIS_MODULES } from '../chart/analysisModules.ts'
-import { analysisMenuOptions } from '../chart/chartHost.ts'
+import { analysisMenuOptions, subscribeChartViewRedraw } from '../chart/chartHost.ts'
 import { classifyIndicatorOutput, chartIndicatorRuntime, INDICATOR_STATUS_LABELS, INDICATOR_STATUS_MESSAGES, type IndicatorLayerStatus } from '../chart/indicatorRuntime.ts'
 import { attachAnalysisLayer, chartAnalysisState, createChartAnalysisHost, installChartTestHarness, registerDrawingHost, registerPaneReader, removeAnalysisLayer, reorderAnalysisLayer, setActiveDrawingTool, setAnalysisLayerSeries, setAnalysisLayerSetting, setAnalysisLayerVisible, useChartAnalysis, type ChartAnalysisHost } from '../chart/analysisHost.ts'
 import { attachChartDrawingRuntime, DRAWING_STATUS_LABELS, type ChartDrawingRuntime } from '../chart/drawingRuntime.ts'
@@ -180,12 +180,7 @@ export function CandlestickChartBody({ instanceId }: ToolViewProps) {
         drawingRuntimeRef.current = attachChartDrawingRuntime({
           instanceId, host: analysisHost.drawing, hostElement: host, overlay,
           getPaneElement: () => panePlotElement(series),
-          subscribeView: (listener) => {
-            const timeScale = chart.timeScale()
-            timeScale.subscribeVisibleLogicalRangeChange(listener)
-            timeScale.subscribeSizeChange(listener)
-            return () => { timeScale.unsubscribeVisibleLogicalRangeChange(listener); timeScale.unsubscribeSizeChange(listener) }
-          },
+          subscribeView: (listener) => subscribeChartViewRedraw({ timeScale: chart.timeScale(), series }, listener),
           colors, candles: candlesRef.current,
         })
       }

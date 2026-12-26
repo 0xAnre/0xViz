@@ -105,8 +105,22 @@ check(malformedVwap.errors.length === 1 && malformedVwap.commands.length === 0, 
 const expectedTime = vwapCandles[5].openTime, expectedVwap = vwapCase.expected.vwap[5]
 check(hitTestDrawingGeometry(vwapDrawing, registry, { time: expectedTime, price: expectedVwap }, 0.01, vwapCandles), 'anchored hit test uses the computed output line')
 check(!hitTestDrawingGeometry(vwapDrawing, registry, { time: expectedTime, price: expectedVwap + 200 }, 0.01, vwapCandles), 'anchored hit test rejects points away from the output line')
-check(hitTestDrawingGeometry(vwapDrawing, registry, { time: vwapCase.point.time, price: vwapCase.point.price }, 1), 'anchored contract hit test still covers the anchor')
+check(hitTestDrawingGeometry(vwapDrawing, registry, { time: vwapCase.point.time, price: vwapCase.point.price }, 1), 'anchored contract hit test still covers the anchor without candle context')
 check(!hitTestDrawingGeometry({ ...vwapDrawing, visible: false }, registry, { time: expectedTime, price: expectedVwap }, 0.01, vwapCandles), 'hidden anchored drawings are skipped by hit testing')
+const coarseVwapPoint: DrawingPoint = { time: vwapCandles[1].openTime, price: vwapCase.point.price }
+check(Math.abs(vwapCase.expected.vwap[1] - vwapCase.point.price) > 1, 'fixture anchor price lies away from the computed VWAP for the coarse-miss case')
+check(hitTestDrawingGeometry(vwapDrawing, registry, coarseVwapPoint, 0), 'anchored contract hit test accepts the coarse anchor band without candle context')
+check(!hitTestDrawingGeometry(vwapDrawing, registry, coarseVwapPoint, 0, vwapCandles), 'candle-context anchored hit test rejects coarse contract-band misses')
+const hiddenUp = { time: vwapCandles[2].openTime, price: vwapCase.expected.upper[2] }, hiddenDown = { time: vwapCandles[2].openTime, price: vwapCase.expected.lower[2] }, visibleLine = { time: vwapCandles[2].openTime, price: vwapCase.expected.vwap[2] }
+check(hitTestDrawingGeometry(vwapDrawing, registry, hiddenUp, 0.01, vwapCandles), 'visible anchored upper bands remain hit-testable')
+check(hitTestDrawingGeometry(vwapDrawing, registry, hiddenDown, 0.01, vwapCandles), 'visible anchored lower bands remain hit-testable')
+check(!hitTestDrawingGeometry(vwapNoBands, registry, hiddenUp, 0.01, vwapCandles), 'hidden anchored upper bands are not hit-testable')
+check(!hitTestDrawingGeometry(vwapNoBands, registry, hiddenDown, 0.01, vwapCandles), 'hidden anchored lower bands are not hit-testable')
+check(hitTestDrawingGeometry(vwapNoBands, registry, visibleLine, 0.01, vwapCandles), 'anchored VWAP line remains hit-testable when bands are hidden')
+const zeroVwapCandles = vwapCandles.map((candle) => ({ ...candle, volume: 0 }))
+check(!hitTestDrawingGeometry(vwapDrawing, registry, coarseVwapPoint, 0, zeroVwapCandles), 'zero-volume anchored outputs are unrendered and not hit-testable')
+check(!hitTestDrawingGeometry(vwapDrawing, registry, { time: vwapCase.point.time, price: vwapCase.point.price }, 0, []), 'empty candle context leaves unrendered anchored drawings unselectable')
+check(hitTestDrawingGeometry(lineDrawing, registry, { time: BASE + 500, price: 43_000 }, 1, vwapCandles), 'line geometry hit testing is preserved with candle context')
 
 // Fixed range profile bars, levels, styles, handles and error isolation.
 const frvpCase = FRVP_FIXTURE.cases[0], frvpCandles = FRVP_FIXTURE.candles
@@ -133,6 +147,16 @@ check(collapsedFrvp.errors.length === 1 && collapsedFrvp.errors[0].message.inclu
 check(hitTestDrawingGeometry(frvpDrawing, registry, { time: frvpCase.fromTime + 6 * HOUR, price: 43_000 }, 0.01, frvpCandles), 'profile hit test covers the computed range and price span')
 check(!hitTestDrawingGeometry(frvpDrawing, registry, { time: frvpCase.fromTime - HOUR, price: 43_000 }, 0.01, frvpCandles), 'profile hit test rejects times outside the anchor range')
 check(hitTestDrawingGeometry(frvpDrawing, registry, { time: frvpCase.fromTime, price: 45_100 }, 1), 'profile contract hit test covers the anchor band without candle context')
+const coarseFrvp = fixedRangeVolumeProfileTool.create('frvp-coarse', [
+  { time: frvpCase.fromTime, price: frvpCase.expected.lowPrice - 1_000 }, { time: frvpCase.toTime, price: frvpCase.expected.highPrice + 1_000 },
+])
+const coarseFrvpPoint: DrawingPoint = { time: frvpCase.fromTime + 6 * HOUR, price: frvpCase.expected.lowPrice - 500 }
+check(hitTestDrawingGeometry(coarseFrvp, registry, coarseFrvpPoint, 0), 'profile contract band covers points without candle context')
+check(!hitTestDrawingGeometry(coarseFrvp, registry, coarseFrvpPoint, 0, frvpCandles), 'candle-context profile hit test rejects anchor-band points outside the computed profile price span')
+check(!hitTestDrawingGeometry({ ...frvpDrawing, visible: false }, registry, { time: frvpCase.fromTime + 6 * HOUR, price: 43_000 }, 0.01, frvpCandles), 'hidden profiles are skipped by candle-context hit testing')
+const zeroFrvpCandles = frvpCandles.map((candle) => ({ ...candle, volume: 0 }))
+check(!hitTestDrawingGeometry(frvpDrawing, registry, { time: frvpCase.fromTime + 6 * HOUR, price: 43_000 }, 1, zeroFrvpCandles), 'zero-volume profiles are unrendered and not hit-testable')
+check(!hitTestDrawingGeometry(frvpDrawing, registry, { time: frvpCase.fromTime + 6 * HOUR, price: 43_000 }, 1, []), 'empty candle context leaves unrendered profiles unselectable')
 
 // Context pointer hit testing: selected handles win, then topmost visible geometry; hidden layers skipped.
 const store = createDrawingStore(registry)
@@ -147,4 +171,12 @@ vwapStore.create('anchored-vwap', [vwapCase.point])
 const vwapPixel = vwapHost.toPixel({ time: expectedTime, price: expectedVwap })!
 check(vwapPixel !== undefined, 'fake host maps anchored output pixel')
 same(hitTestChartContext(vwapHost, vwapStore, vwapPixel.x, vwapPixel.y, { tolerance: 1, candles: vwapCandles }), { drawingId: 'anchored-vwap-1' }, 'context pointer hit test uses anchored output geometry')
+const coarseVwapStore = createDrawingStore(registry)
+coarseVwapStore.create('anchored-vwap', [vwapCase.point])
+const coarsePixel = vwapHost.toPixel(coarseVwapPoint)!
+eq(hitTestChartContext(vwapHost, coarseVwapStore, coarsePixel.x, coarsePixel.y, { tolerance: 0, candles: vwapCandles }), undefined, 'context pointer hit test rejects coarse contract-band misses')
+const hiddenBandStore = createDrawingStore(registry)
+hiddenBandStore.create('anchored-vwap', [vwapCase.point], { ...anchoredVwapTool.defaultSettings, showBands: false })
+const hiddenUpPixel = vwapHost.toPixel(hiddenUp)!
+eq(hitTestChartContext(vwapHost, hiddenBandStore, hiddenUpPixel.x, hiddenUpPixel.y, { tolerance: 0.01, candles: vwapCandles }), undefined, 'context pointer hit test rejects hidden band geometry')
 console.log(`PASS: drawing scene and settings checks (${checks} assertions)`)
