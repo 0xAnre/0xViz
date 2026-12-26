@@ -103,7 +103,7 @@ function useKpiWidgetState(instanceId: string) {
   return [state, update] as const
 }
 
-const MENU_TRIGGER_CLASS = 'h-6 min-w-0 px-1.5 text-xs'
+const MENU_TRIGGER_CLASS = 'h-6 min-w-0 shrink-0 px-1.5 text-xs'
 const STATUS_DOTS: Readonly<Record<KpiCardStatus, string>> = { empty: 'bg-muted-foreground', loading: 'bg-chart-2', insufficient: 'bg-chart-2', live: 'bg-up', error: 'bg-down' }
 const stopDrag = (event: { stopPropagation(): void }): void => event.stopPropagation()
 
@@ -141,13 +141,16 @@ export function KpiCardHeader({ instanceId }: ToolViewProps) {
   const availability = kpiMenuAvailability(selection)
   const select = (field: KpiCardSelectionField, value: string) => update((current) => ({ ...current, selection: applyKpiSelection(current.selection, field, value) }))
   return (
-    <div data-kpi-card-controls="" className="flex min-w-0 flex-wrap items-center gap-1 [&_button]:cursor-pointer" onMouseDown={stopDrag} onTouchStart={stopDrag} onPointerDown={stopDrag}>
-      <KpiSelect menu="connector" label="Connector" placeholder="Connector" className="w-[5.75rem]" value={selection.connectorId} disabled={!availability.connector} title={availability.connector ? 'Connector' : KPI_MENU_REASONS.connector} onChange={(value) => select('connectorId', value)} options={kpiConnectorOptions(moduleRegistry)} clearable />
-      <KpiSelect menu="instrument" label="Instrument" placeholder="Instrument" className="w-[6.5rem]" value={selection.instrument} disabled={!availability.instrument} title={availability.instrument ? 'Instrument' : KPI_MENU_REASONS.instrument} onChange={(value) => select('instrument', value)} options={kpiInstrumentOptions(moduleRegistry, selection.connectorId)} clearable />
-      <KpiSelect menu="data-type" label="Data type" placeholder="Data type" className="w-[5.25rem]" value={selection.dataType} disabled={!availability.dataType} title={availability.dataType ? 'Data type' : KPI_MENU_REASONS.dataType} onChange={(value) => select('dataType', value)} options={kpiDataTypeOptions(moduleRegistry, selection.connectorId, selection.instrument)} clearable />
-      <KpiSelect menu="value" label="Value" placeholder="Value" className="w-[5.25rem]" value={selection.value} disabled={!availability.value} title={availability.value ? 'Value' : KPI_MENU_REASONS.value} onChange={(value) => select('value', value)} options={kpiValueOptions(availability)} clearable />
-      <KpiSelect menu="variant" label="Sparkline variant" title="Sparkline variant" className="w-[4.25rem]" value={variant} onChange={(value) => update((current) => ({ ...current, variant: parseSparklineVariant(value) }))} options={SPARKLINE_VARIANT_OPTIONS} />
-    </div>
+    <>
+      <div data-kpi-card-controls="" className="flex min-w-0 shrink flex-nowrap items-center gap-1 overflow-x-auto [&_button]:cursor-pointer" onMouseDown={stopDrag} onTouchStart={stopDrag} onPointerDown={stopDrag}>
+        <KpiSelect menu="connector" label="Connector" placeholder="Connector" className="w-[5.75rem]" value={selection.connectorId} disabled={!availability.connector} title={availability.connector ? 'Connector' : KPI_MENU_REASONS.connector} onChange={(value) => select('connectorId', value)} options={kpiConnectorOptions(moduleRegistry)} clearable />
+        <KpiSelect menu="instrument" label="Instrument" placeholder="Instrument" className="w-[6.5rem]" value={selection.instrument} disabled={!availability.instrument} title={availability.instrument ? 'Instrument' : KPI_MENU_REASONS.instrument} onChange={(value) => select('instrument', value)} options={kpiInstrumentOptions(moduleRegistry, selection.connectorId)} clearable />
+        <KpiSelect menu="data-type" label="Data type" placeholder="Data type" className="w-[5.25rem]" value={selection.dataType} disabled={!availability.dataType} title={availability.dataType ? 'Data type' : KPI_MENU_REASONS.dataType} onChange={(value) => select('dataType', value)} options={kpiDataTypeOptions(moduleRegistry, selection.connectorId, selection.instrument)} clearable />
+        <KpiSelect menu="value" label="Value" placeholder="Value" className="w-[5.25rem]" value={selection.value} disabled={!availability.value} title={availability.value ? 'Value' : KPI_MENU_REASONS.value} onChange={(value) => select('value', value)} options={kpiValueOptions(availability)} clearable />
+        <KpiSelect menu="variant" label="Sparkline variant" title="Sparkline variant" className="w-[4.25rem]" value={variant} onChange={(value) => update((current) => ({ ...current, variant: parseSparklineVariant(value) }))} options={SPARKLINE_VARIANT_OPTIONS} />
+      </div>
+      <span data-widget-drag-area="" aria-hidden="true" className="min-w-6 flex-1 self-stretch cursor-grab rounded-sm active:cursor-grabbing" />
+    </>
   )
 }
 
@@ -192,7 +195,7 @@ export function KpiCardBody({ instanceId }: ToolViewProps) {
 /** KPI Card Tool implementing the Tool contract and static registry metadata. */
 export const KpiCardTool: Tool = {
   identity: { id: KPI_CARD_ID, displayName: KPI_CARD_NAME, version: '0.1.0', author: '0xViz' },
-  defaultSize: { w: 12, h: 10 },
+  defaultSize: { w: 6, h: 4 },
   supportedData: KPI_CARD_SUPPORTED_DATA,
   header: KpiCardHeader,
   body: KpiCardBody,

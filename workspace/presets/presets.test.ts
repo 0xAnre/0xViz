@@ -1,4 +1,6 @@
 /** Deterministic preset model, compatibility reuse and My Widgets checks: `node workspace/presets/presets.test.ts`. */
+// @ts-expect-error Node builtin resolves at runtime; the repo has no @types/node (same as existing tool tests).
+import { readFileSync } from 'node:fs'
 import { moduleRegistry } from '../../app/modules.ts'
 import { listCatalog } from '../../ui/catalog/catalog.ts'
 import { SCREEN_COUNT } from '../core/model.ts'
@@ -33,6 +35,14 @@ same(price.requiredModules, [{ id: 'kpi-card', version: '^0.1.0' }, { id: 'binan
 same([candle.toolId, candle.connectorId, candle.dataType, candle.instrument, candle.settings], ['candlestick-chart', 'binance-usdm', 'candles', 'BTCUSDT', { timeframe: '1h' }], 'BTC Candlestick Chart selection and timeframe')
 same([liq.toolId, liq.connectorId, liq.dataType, liq.instrument], ['liquidations-table', 'binance-usdm', 'liquidations', 'BTCUSDT'], 'BTC Liquidations Table Tool and liquidations data')
 check(BTC_PRICE_CARD_PRESET.container.title.endsWith(' KPI Card') && BTC_LIQUIDATIONS_TABLE_PRESET.container.title.endsWith(' Liquidations Table') && BTC_CANDLESTICK_CHART_PRESET.container.title.endsWith(' Candlestick Chart') && BTC_VWAP_WORKSPACE_PRESET.containers.every((entry) => entry.title.endsWith(' Candlestick Chart')), 'preset Container titles keep preset labels and end with the hosted Tool display names')
+check(BTC_PRICE_CARD_PRESET.container.w === 6 && BTC_PRICE_CARD_PRESET.container.h === 4 && BTC_LIQUIDATIONS_TABLE_PRESET.container.w === 18 && BTC_LIQUIDATIONS_TABLE_PRESET.container.h === 12 && BTC_CANDLESTICK_CHART_PRESET.container.w === 18 && BTC_CANDLESTICK_CHART_PRESET.container.h === 14, 'official preset Container sizes match the restored 0xDeck Tool defaults')
+const toolDefaults = [
+  ['../../tools/kpi-card/KpiCardTool.tsx', 'defaultSize: { w: 6, h: 4 }'],
+  ['../../tools/trades-table/TradesTableTool.tsx', 'defaultSize: { w: 18, h: 12 }'],
+  ['../../tools/liquidations-table/LiquidationsTableTool.tsx', 'defaultSize: { w: 18, h: 12 }'],
+  ['../../tools/candlestick/CandlestickChartTool.tsx', 'defaultSize: { w: 18, h: 14 }'],
+] as const
+check(toolDefaults.every(([path, declaration]) => readFileSync(new URL(path, import.meta.url), 'utf8').includes(declaration)), 'Tool defaultSize declarations keep the same 0xDeck sizes as their official presets')
 const addition = widgetPresetAddition(BTC_PRICE_CARD_PRESET, 'container-9')
 eq(addition.container.id, 'container-9', 'add builder assigns container id'); eq(addition.widget.containerId, 'container-9', 'add builder links widget to container'); same(addition.widget.settings, price.settings, 'add builder preserves non-executable settings')
 check(price !== addition.widget && price.containerId === 'preset-btc-price-card' && presetAddition(BTC_PRICE_CARD_PRESET).kind === 'widget', 'add builder does not mutate preset and emits widget config')
@@ -91,6 +101,8 @@ same(missingExtended.issues[0]?.status, 'missing-capability', 'unknown extended 
 check(missingExtended.issues[0]?.reason.includes('liquidations:ETHUSDT') && missingExtended.issues[0]?.reason.includes('orderBook:ETHUSDT') === true, 'missing capability reason names the extended keys')
 // Five-chart BTC VWAP Workspace preset shape compatible with workspace/core Workspace/WidgetConfig/layout.
 check(BTC_VWAP_WORKSPACE_PRESET.kind === 'workspace' && BTC_VWAP_WORKSPACE_PRESET.ownership.kind === 'official' && BTC_VWAP_WORKSPACE_PRESET.containers.length === 5 && BTC_VWAP_WORKSPACE_PRESET.widgets.length === 5, 'workspace preset carries five charts')
+const workspaceContainers = BTC_VWAP_WORKSPACE_PRESET.containers
+check(workspaceContainers.every((entry) => entry.w === 18 && entry.h === 14 && entry.x >= 0 && entry.y >= 0 && entry.x + entry.w <= 36) && workspaceContainers.every((entry, index) => workspaceContainers.every((other, otherIndex) => index === otherIndex || entry.x + entry.w <= other.x || other.x + other.w <= entry.x || entry.y + entry.h <= other.y || other.y + other.h <= entry.y)), 'workspace preset charts keep the 18×14 default inside the 36-column grid without overlapping')
 const built = buildWorkspaceFromPreset(BTC_VWAP_WORKSPACE_PRESET), parsed = parseWorkspaceConfig(serializeWorkspaceConfig({ formatVersion: 1, activeWorkspaceId: built.id, workspaces: [built] })), workspaceReport = validatePreset(BTC_VWAP_WORKSPACE_PRESET), workspaceDirect = validatePresetCompatibility(presetValidationWidgets(BTC_VWAP_WORKSPACE_PRESET), moduleRegistry), workspaceCatalogReport = validatePresetAgainstCatalogEntries(BTC_VWAP_WORKSPACE_PRESET, catalogEntries)
 check(parsed !== null && parsed.workspaces[0]?.screens.length === SCREEN_COUNT, 'workspace preset round-trips through workspace/core storage with nine Screens')
 same(parsed.workspaces[0].screens[0].layout.containers.map((c) => c.id), BTC_VWAP_WORKSPACE_PRESET.containers.map((c) => c.id), 'workspace preset layout preserves five Container ids')

@@ -121,12 +121,15 @@ export function TradesTableHeader({ instanceId }: ToolViewProps) {
   const availability = tradesTableMenuAvailability(selection)
   const select = (field: TradesTableSelectionField, value: string) => update((current) => ({ ...current, selection: applyTradesTableSelection(current.selection, field, value) }))
   return (
-    <div data-trades-table-controls="" className="flex min-w-0 flex-wrap items-center gap-1" onMouseDown={stopDrag} onTouchStart={stopDrag} onPointerDown={stopDrag}>
-      <TradesTableSelect menu="connector" label="Connector" placeholder="Connector" value={selection.connectorId} disabled={!availability.connector} title={availability.connector ? 'Connector' : TRADES_TABLE_MENU_REASONS.connector} onChange={(value) => select('connectorId', value)} options={tradesTableConnectorOptions(moduleRegistry)} />
-      <TradesTableSelect menu="instrument" label="Instrument" placeholder="Instrument" value={selection.instrument} disabled={!availability.instrument} title={availability.instrument ? 'Instrument' : TRADES_TABLE_MENU_REASONS.instrument} onChange={(value) => select('instrument', value)} options={tradesTableInstrumentOptions(moduleRegistry, selection.connectorId)} />
-      <TradesTableSelect menu="data-type" label="Data type" placeholder="Data type" value={selection.dataType} disabled={!availability.dataType} title={availability.dataType ? 'Data type' : TRADES_TABLE_MENU_REASONS.dataType} onChange={(value) => select('dataType', value)} options={tradesTableDataTypeOptions(moduleRegistry, selection.connectorId, selection.instrument)} />
-      <TradesTableSelect menu="value" label="Value" placeholder="Value" value={selection.value} disabled={!availability.value} title={availability.value ? 'Value' : TRADES_TABLE_MENU_REASONS.value} onChange={(value) => select('value', value)} options={tradesTableValueOptions(availability)} />
-    </div>
+    <>
+      <div data-trades-table-controls="" className="flex min-w-0 shrink flex-nowrap items-center gap-1 overflow-x-auto" onMouseDown={stopDrag} onTouchStart={stopDrag} onPointerDown={stopDrag}>
+        <TradesTableSelect menu="connector" label="Connector" placeholder="Connector" value={selection.connectorId} disabled={!availability.connector} title={availability.connector ? 'Connector' : TRADES_TABLE_MENU_REASONS.connector} onChange={(value) => select('connectorId', value)} options={tradesTableConnectorOptions(moduleRegistry)} />
+        <TradesTableSelect menu="instrument" label="Instrument" placeholder="Instrument" value={selection.instrument} disabled={!availability.instrument} title={availability.instrument ? 'Instrument' : TRADES_TABLE_MENU_REASONS.instrument} onChange={(value) => select('instrument', value)} options={tradesTableInstrumentOptions(moduleRegistry, selection.connectorId)} />
+        <TradesTableSelect menu="data-type" label="Data type" placeholder="Data type" value={selection.dataType} disabled={!availability.dataType} title={availability.dataType ? 'Data type' : TRADES_TABLE_MENU_REASONS.dataType} onChange={(value) => select('dataType', value)} options={tradesTableDataTypeOptions(moduleRegistry, selection.connectorId, selection.instrument)} />
+        <TradesTableSelect menu="value" label="Value" placeholder="Value" value={selection.value} disabled={!availability.value} title={availability.value ? 'Value' : TRADES_TABLE_MENU_REASONS.value} onChange={(value) => select('value', value)} options={tradesTableValueOptions(availability)} />
+      </div>
+      <span data-widget-drag-area="" aria-hidden="true" className="min-w-6 flex-1 self-stretch cursor-grab rounded-sm active:cursor-grabbing" />
+    </>
   )
 }
 export function TradesTableBody({ instanceId }: ToolViewProps) {
@@ -164,7 +167,7 @@ export function TradesTableBody({ instanceId }: ToolViewProps) {
 }
 export const TradesTableTool: Tool = {
   identity: { id: TRADES_TABLE_ID, displayName: TRADES_TABLE_NAME, version: '0.1.0', author: '0xViz' },
-  defaultSize: { w: 12, h: 18 },
+  defaultSize: { w: 18, h: 12 },
   supportedData: TRADES_TABLE_SUPPORTED_DATA,
   header: TradesTableHeader,
   body: TradesTableBody,

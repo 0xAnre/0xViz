@@ -116,20 +116,23 @@ export function CandlestickChartHeader({ instanceId }: ToolViewProps) {
     runtime.update({ settings: { layers: serializeChartLayers(chartAnalysisState(instanceId).layers) } })
   }
   return (
-    <ChartControlProvider>
-    <div data-chart-controls="" className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto" onMouseDown={stopDrag} onTouchStart={stopDrag} onPointerDown={stopDrag}>
-      <ChartMenu name="exchange" label="Exchange" value={selection.connectorId} options={selectionOptions(connectors)} disabled={!enabled.exchange} className="w-[6.75rem]" onChange={(id) => update('connectorId', id)} />
-      <ChartMenu name="symbol" label="Symbol" value={selection.instrument} options={selectionOptions(instruments)} disabled={!enabled.symbol} disabledReason="Select Exchange first." className="w-[5.25rem]" onChange={(id) => update('instrument', id)} />
-      <ChartMenu name="timeframe" label="Timeframe" value={selection.timeframe} options={TIMEFRAMES.map((timeframe) => ({ id: timeframe, label: timeframe }))} disabled={!enabled.timeframe} disabledReason="Select Symbol first." className="w-[4.25rem]" onChange={(id) => update('timeframe', id)} />
-      <ChartMenu name="indicators" label="Indicators" placeholder="Indicators" value="" options={studyOptions} disabled={!enabled.indicators} disabledReason="Select Exchange, Symbol and Timeframe first." className="w-[5.5rem]" contentClassName="max-h-64 min-w-[16rem]" onChange={(id) => (indicatorIds.has(id) ? addIndicator(id) : addLayer(id))} />
-      <ChartMenu name="tools" label="Tools" value={analysis.activeDrawingToolId} options={toolOptions} disabled={!enabled.tools} disabledReason="Select Exchange, Symbol and Timeframe first." className="w-[4.25rem]" contentClassName="max-h-none min-w-[18rem]" onChange={(id) => setActiveDrawingTool(instanceId, id)} />
-      {positionMarkersAttached && (
-        <ChartWalletControl label="Tracked wallet">
-          <WalletPicker onChange={(walletSelection) => chartLayerRuntime.setWallet(walletSelection)} />
-        </ChartWalletControl>
-      )}
-    </div>
-    </ChartControlProvider>
+    <>
+      <ChartControlProvider>
+        <div data-chart-controls="" className="flex min-w-0 shrink items-center gap-1 overflow-x-auto" onMouseDown={stopDrag} onTouchStart={stopDrag} onPointerDown={stopDrag}>
+          <ChartMenu name="exchange" label="Exchange" value={selection.connectorId} options={selectionOptions(connectors)} disabled={!enabled.exchange} className="w-[6.75rem]" onChange={(id) => update('connectorId', id)} />
+          <ChartMenu name="symbol" label="Symbol" value={selection.instrument} options={selectionOptions(instruments)} disabled={!enabled.symbol} disabledReason="Select Exchange first." className="w-[5.25rem]" onChange={(id) => update('instrument', id)} />
+          <ChartMenu name="timeframe" label="Timeframe" value={selection.timeframe} options={TIMEFRAMES.map((timeframe) => ({ id: timeframe, label: timeframe }))} disabled={!enabled.timeframe} disabledReason="Select Symbol first." className="w-[4.25rem]" onChange={(id) => update('timeframe', id)} />
+          <ChartMenu name="indicators" label="Indicators" placeholder="Indicators" value="" options={studyOptions} disabled={!enabled.indicators} disabledReason="Select Exchange, Symbol and Timeframe first." className="w-[5.5rem]" contentClassName="max-h-64 min-w-[16rem]" onChange={(id) => (indicatorIds.has(id) ? addIndicator(id) : addLayer(id))} />
+          <ChartMenu name="tools" label="Tools" value={analysis.activeDrawingToolId} options={toolOptions} disabled={!enabled.tools} disabledReason="Select Exchange, Symbol and Timeframe first." className="w-[4.25rem]" contentClassName="max-h-none min-w-[18rem]" onChange={(id) => setActiveDrawingTool(instanceId, id)} />
+          {positionMarkersAttached && (
+            <ChartWalletControl label="Tracked wallet">
+              <WalletPicker onChange={(walletSelection) => chartLayerRuntime.setWallet(walletSelection)} />
+            </ChartWalletControl>
+          )}
+        </div>
+      </ChartControlProvider>
+      <span data-widget-drag-area="" aria-hidden="true" className="min-w-6 flex-1 self-stretch cursor-grab rounded-sm active:cursor-grabbing" />
+    </>
   )
 }
 
@@ -495,7 +498,7 @@ export function CandlestickChartBody({ instanceId }: ToolViewProps) {
 /** Candlestick Chart Tool implementing the existing Tool contract and static registry metadata. */
 export const CandlestickChartTool: Tool = {
   identity: { id: 'candlestick-chart', displayName: 'Candlestick Chart', version: '0.1.0', author: '0xViz' },
-  defaultSize: { w: 12, h: 18 },
+  defaultSize: { w: 18, h: 14 },
   supportedData: CANDLESTICK_CHART_SUPPORTED_DATA,
   header: CandlestickChartHeader,
   body: CandlestickChartBody,

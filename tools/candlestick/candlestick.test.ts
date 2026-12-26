@@ -1,6 +1,9 @@
 /** Deterministic candlestick checks (menu flow, shared series requests, colours, candle mapping, metadata, lazy imports). */
 // @ts-ignore project test harness lacks @types/node declarations
 import { readFileSync } from 'node:fs'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { createServer } from 'vite'
 import { TIMEFRAMES, candleSeriesKey, type Candle, type ConnectorMetadata } from '../../contracts/index.ts'
 import { MODULE_METADATA, moduleRegistry } from '../../app/modules.ts'
 import { createModuleRegistry } from '../../app/registry.ts'
@@ -231,7 +234,12 @@ const uiSource = readFileSync(new URL('../../ui/chart/ChartAnalysisUi.tsx', impo
 check(uiSource.includes('data-layer-setting=') && uiSource.includes('data-layer-status=') && !/\b(?:ema|rsi|cvd|vwap|liquidation)\b/i.test(uiSource), 'chart analysis UI stays generic while rendering layer status and settings controls')
 check(uiSource.includes('data-drawing-visible=') && uiSource.includes('data-drawing-locked=') && uiSource.includes('data-drawing-delete=') && uiSource.includes('data-drawing-setting='), 'chart analysis UI renders generic drawing visibility, lock, settings and delete controls')
 const headerSource = toolSource.slice(toolSource.indexOf('export function CandlestickChartHeader'), toolSource.indexOf('function readChartColors'))
+const chartControlsRow = headerSource.match(/data-chart-controls=""[^>]*className="([^"]*)"/)?.[1] ?? ''
+const chartDragArea = headerSource.match(/data-widget-drag-area=""[^>]*className="([^"]*)"/)?.[1] ?? ''
 check(headerSource.includes('ChartMenu') && headerSource.includes('overflow-x-auto') && headerSource.includes('gap-1') && !/flex-wrap/.test(headerSource) && !headerSource.includes('scrollbar'), 'chart header keeps every control on one 0xDeck scrollable 24px row without wrapping or hidden scrollbars')
+check(!chartControlsRow.includes('flex-1') && chartControlsRow.includes('min-w-0') && chartControlsRow.includes('shrink') && chartControlsRow.includes('overflow-x-auto'), 'chart control row shrinks instead of consuming the reserved header drag area')
+check(chartDragArea.includes('min-w-6') && chartDragArea.includes('flex-1') && chartDragArea.includes('self-stretch') && chartDragArea.includes('cursor-grab') && chartDragArea.includes('active:cursor-grabbing') && /data-widget-drag-area="" aria-hidden="true"/.test(headerSource) && !/data-widget-drag-area=""[^>]*(?:role=|tabindex=|title=|aria-label=)/.test(headerSource), 'chart header reserves a non-interactive flexible grab area after its controls without misleading accessibility semantics')
+check(headerSource.indexOf('data-chart-controls=""') < headerSource.indexOf('data-widget-drag-area=""') && /<\/div>\s*<\/ChartControlProvider>\s*<span data-widget-drag-area=""[\s\S]*?<\/>/.test(headerSource), 'chart Header returns controls first followed by the drag area before the Container close button')
 check(!headerSource.includes('@min-[31.5rem]') && !headerSource.includes('@container') && headerSource.includes('w-[6.75rem]') && headerSource.includes('w-[5.25rem]') && headerSource.includes('w-[4.25rem]') && headerSource.includes('w-[5.5rem]'), 'chart header keeps the 0xDeck Exchange/Symbol/Timeframe/Indicators/Tools trigger widths at every chart width')
 check(!headerSource.includes('compactLabel') && !headerSource.includes('compactConnector') && !headerSource.includes('compactInstrument') && !headerSource.includes('SlidersHorizontalIcon') && !headerSource.includes('PencilRulerIcon'), 'chart header never collapses Indicators/Tools to icon-only triggers or swaps in compact labels')
 check(headerSource.includes('className="w-[6.75rem]"') && headerSource.includes('placeholder="Indicators"') && headerSource.includes('className="w-[5.5rem]"') && headerSource.includes('className="w-[4.25rem]"'), 'Indicators and Tools keep full visible labels inside their fixed 0xDeck triggers')
@@ -249,4 +257,14 @@ check(drawingGuard.includes("items.length === 0 && activeToolId === '' && pendin
 check(uiSource.includes('rounded-lg bg-popover') && uiSource.includes('text-xs/relaxed text-popover-foreground'), 'both chart HUDs use compact 12px popover chrome')
 const modulesSource = readFileSync(new URL('../../app/modules.ts', import.meta.url), 'utf8')
 check(!modulesSource.includes('lightweight-charts') && !modulesSource.includes('CandlestickChartTool'), 'menu metadata loads no chart implementation or library')
+const server = await createServer({ server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom', logLevel: 'error' })
+try {
+  const { Container } = await server.ssrLoadModule('/container/Container.tsx')
+  const html = renderToStaticMarkup(createElement(Container, { id: 'chart-drag', title: 'Candlestick Chart', onClose: () => {} }))
+  const headerHtml = html.match(/<header[\s\S]*?<\/header>/)?.[0] ?? ''
+  check(headerHtml.includes('container-drag-handle') && headerHtml.indexOf('data-chart-controls=""') < headerHtml.indexOf('data-widget-drag-area=""') && headerHtml.indexOf('data-widget-drag-area=""') < headerHtml.indexOf('container-close') && headerHtml.includes('aria-label="Close Candlestick Chart"'), 'hosted Candlestick Header keeps controls, reserved drag area and accessible close button in Container drag-handle order')
+  check(/data-widget-drag-area="" aria-hidden="true"/.test(headerHtml) && !/data-widget-drag-area=""[^>]*(?:role=|tabindex=|title=|aria-label=)/.test(headerHtml), 'hosted Candlestick drag area stays non-interactive with no misleading label or role')
+} finally {
+  await server.close()
+}
 console.log(`PASS: candlestick chart checks (${checks} assertions)`)
