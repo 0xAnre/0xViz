@@ -344,6 +344,42 @@ async function candleHistoryCheck(): Promise<void> {
   equal(rejects, 2, 'non-array fetchOHLCV response rejects history')
 }
 
+async function candleOlderPageCheck(): Promise<void> {
+  const boundary = candleOpenTime + 2 * 60_000
+  const calls: Array<{ symbol: string; timeframe: string; since: number | undefined; limit: number | undefined }> = []
+  let closes = 0, creates = 0
+  const olderRows: readonly unknown[] = [
+    [candleOpenTime, 42000.1, 42010.5, 41995.2, 42001, 5], null,
+    [candleOpenTime + 60_000, 42000.1, 42010.5, 41995.2, 42002, 6],
+    [candleOpenTime + 60_000, 42000.1, 42010.5, 41995.2, 42009, 7],
+    [boundary, 42000.1, 42010.5, 41995.2, 42003, 8],
+    [boundary + 60_000, 42000.1, 42010.5, 41995.2, 42004, 9],
+  ]
+  const client: BinanceUsdmExchange = {
+    watchTrades() { return Promise.resolve([]) },
+    fetchOHLCV(symbol, timeframe, since, limit) { calls.push({ symbol, timeframe, since, limit }); return Promise.resolve(olderRows) },
+    watchOHLCV() { return Promise.resolve([]) },
+    close() { closes += 1; return Promise.resolve() },
+  }
+  const connector = createBinanceUsdmConnector({ createExchange: () => { creates += 1; return Promise.resolve(client) } })
+  equal(creates, 0, 'creating the connector does not import or create CCXT before an older-page fetch')
+  same(
+    await connector.fetchCandleHistory!('BTCUSDT', '1m', { before: boundary, limit: 2 }),
+    [expectedCandle('1m', 60_000, candleOpenTime, 42001, 5), expectedCandle('1m', 60_000, candleOpenTime + 60_000, 42009, 7)],
+    'older page normalises, sorts and dedupes candles strictly older than the boundary',
+  )
+  same(calls[0], { symbol: 'BTC/USDT:USDT', timeframe: '1m', since: candleOpenTime, limit: 2 }, 'older page uses CCXT fetchOHLCV since = before - limit * interval and the page limit')
+  await connector.fetchCandleHistory!('BTCUSDT', '1m', { before: 10, limit: 5 })
+  equal(calls[1].since, 0, 'older page since clamps at epoch zero')
+  equal(`${creates}/${closes}`, '2/2', 'each older-page fetch lazily creates one exchange and closes it after fetching')
+  const lazy = createBinanceUsdmConnector({ createExchange: () => { creates += 1; return Promise.reject(new Error('unexpected')) } })
+  let invalidRejects = 0
+  for (const older of [{ before: -1, limit: 1 }, { before: 1.5, limit: 1 }, { before: boundary, limit: 0 }, { before: boundary, limit: 2.5 }]) {
+    try { await lazy.fetchCandleHistory!('BTCUSDT', '1m', older) } catch { invalidRejects += 1 }
+  }
+  equal(`${invalidRejects}/${creates}`, '4/2', 'invalid older-page requests reject without creating a CCXT client')
+}
+
 async function candleStreamCheck(): Promise<void> {
   const nextRow = [candleOpenTime + 60_000, 42000.1, 42010.5, 41995.2, 42006.5, 8.25]
   const fake = fakeCandleExchange([{ type: 'candles', rows: [candleRow, null, nextRow] }, { type: 'pending' }])
@@ -722,6 +758,7 @@ async function main(): Promise<void> {
   await listenerFailureCheck()
   await candleTimeframesCheck()
   await candleHistoryCheck()
+  await candleOlderPageCheck()
   await candleStreamCheck()
   await candleErrorReconnectCheck()
   await derivativeMetadataCheck()

@@ -6,11 +6,46 @@ import { candleSeriesKey } from '../contracts/index.ts'
 
 // Shared candle series: start live updates first, buffer them while REST history loads,
 // merge per open time with live updates winning overlaps, and share one sorted series.
+// Older pages load on demand from the same shared stream: one request in flight per series,
+// merged ahead of the window, deduped ascending, and stopped at an empty or no-progress page.
+
+/** Request for one older candle page prepended to an active shared series. */
+export interface OlderCandlesRequest {
+  /** Exclusive upper openTime boundary (epoch ms), normally the current oldest candle. */
+  before: number
+  /** Maximum number of older candles to fetch for this page; a positive safe integer. */
+  limit: number
+}
+
+/** Outcome of one on-demand older-history request on a shared candle series. */
+export interface OlderCandlesResult {
+  /**
+   * `merged`: older candles were prepended and republished to every consumer.
+   * `exhausted`: the provider horizon was reached (empty, clamped or no-progress page).
+   * `busy`: another older page is already in flight for this series.
+   * `stale`: the series was released or replaced, or the boundary predates its oldest candle.
+   * `inactive`: no active loaded series exists for the request.
+   */
+  status: 'merged' | 'exhausted' | 'busy' | 'stale' | 'inactive'
+  /** Count of candles newly added ahead of the current window. */
+  added: number
+}
+
+/** Shared Candle series engine used by Tools: merged live series plus on-demand older pages. */
+export interface CandlesEngine extends CandleSeriesEngine {
+  /**
+   * Fetches and merges one older candle page into an active shared series identified by `request`.
+   * One request is in flight per shared series; stale series results are ignored; provider
+   * failures reject the call and are reported to attached consumers without synthetic candles.
+   */
+  loadOlderCandles(request: CandleSeriesRequest, older: OlderCandlesRequest): Promise<OlderCandlesResult>
+}
 
 interface StreamConsumer { listener: CandleSeriesListener; active: boolean }
 
 interface SharedCandleStream {
   key: string
+  connector: Connector
   consumers: Set<StreamConsumer>
   upstream?: CandlesSubscription
   /** Live updates received while history is pending, keyed by candle open time. */
@@ -19,6 +54,10 @@ interface SharedCandleStream {
   merged?: Map<number, Candle>
   /** Frozen sorted series shared by every consumer until the next update. */
   series?: readonly Candle[]
+  /** True while one older page is in flight for this shared series. */
+  olderInFlight: boolean
+  /** True once an older page added no candle, so the provider horizon stops further paging. */
+  olderExhausted: boolean
 }
 
 const INERT_SUBSCRIPTION: CandleSeriesSubscription = { unsubscribe() {} }
@@ -36,8 +75,12 @@ function supportsRequest(connector: Connector, request: CandleSeriesRequest): bo
   return supplies && typeof connector.fetchCandleHistory === 'function' && typeof connector.subscribeCandles === 'function'
 }
 
+function isValidOlderRequest(older: OlderCandlesRequest): boolean {
+  return Number.isSafeInteger(older.before) && older.before >= 0 && Number.isSafeInteger(older.limit) && older.limit > 0
+}
+
 /** Creates a Candle series engine backed by the injected Connector implementations. */
-export function createCandlesEngine(connectors: readonly Connector[]): CandleSeriesEngine {
+export function createCandlesEngine(connectors: readonly Connector[]): CandlesEngine {
   const connectorById = new Map<string, Connector>()
   for (const connector of connectors) {
     const id = connector.identity.id
@@ -132,7 +175,7 @@ export function createCandlesEngine(connectors: readonly Connector[]): CandleSer
       reportError(listener, new Error(`Connector "${request.connectorId}" does not supply ${request.dataType} for ${request.instrument}.`))
       return INERT_SUBSCRIPTION
     }
-    const stream: SharedCandleStream = { key, consumers: new Set(), liveBuffer: new Map() }
+    const stream: SharedCandleStream = { key, connector, consumers: new Set(), liveBuffer: new Map(), olderInFlight: false, olderExhausted: false }
     const consumer: StreamConsumer = { listener, active: true }
     stream.consumers.add(consumer)
     streams.set(key, stream)
@@ -156,5 +199,44 @@ export function createCandlesEngine(connectors: readonly Connector[]): CandleSer
     return { unsubscribe: () => release(stream, consumer) }
   }
 
-  return { subscribeCandles }
+  async function loadOlderCandles(request: CandleSeriesRequest, older: OlderCandlesRequest): Promise<OlderCandlesResult> {
+    if (!isValidOlderRequest(older)) throw new Error('Invalid older candle page request.')
+    const stream = streams.get(candleSeriesKey(request))
+    const oldest = stream?.series?.[0]?.openTime
+    if (!stream || !stream.merged || oldest === undefined) return { status: 'inactive', added: 0 }
+    // A boundary older than the loaded window would leave a gap, so treat it as a stale selection.
+    if (older.before < oldest) return { status: 'stale', added: 0 }
+    if (stream.olderInFlight) return { status: 'busy', added: 0 }
+    if (stream.olderExhausted) return { status: 'exhausted', added: 0 }
+    stream.olderInFlight = true
+    try {
+      const page = await stream.connector.fetchCandleHistory!(request.instrument, request.timeframe, { before: older.before, limit: older.limit })
+      if (streams.get(stream.key) !== stream) return { status: 'stale', added: 0 }
+      const merged = stream.merged
+      if (!merged) return { status: 'stale', added: 0 }
+      let added = 0
+      // Older pages never overwrite candles already in the window, so live updates keep precedence.
+      for (const candle of page) {
+        if (merged.has(candle.openTime)) continue
+        merged.set(candle.openTime, candle)
+        added += 1
+      }
+      if (added === 0) {
+        stream.olderExhausted = true
+        return { status: 'exhausted', added: 0 }
+      }
+      publish(stream)
+      return { status: 'merged', added }
+    } catch (error) {
+      if (streams.get(stream.key) !== stream) return { status: 'stale', added: 0 }
+      for (const consumer of [...stream.consumers]) {
+        if (consumer.active && stream.consumers.has(consumer)) reportError(consumer.listener, error)
+      }
+      throw error
+    } finally {
+      if (streams.get(stream.key) === stream) stream.olderInFlight = false
+    }
+  }
+
+  return { subscribeCandles, loadOlderCandles }
 }

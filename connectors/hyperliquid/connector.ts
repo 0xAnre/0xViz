@@ -23,7 +23,7 @@ export interface HyperliquidAccountFillsExchange { watchMyTrades(symbol?: string
 export interface HyperliquidMarketExchange {
   watchTrades(symbol: string): Promise<readonly unknown[]>
   unWatchTrades?(symbol: string): Promise<unknown>
-  fetchOHLCV(symbol: string, timeframe: string): Promise<readonly unknown[]>
+  fetchOHLCV(symbol: string, timeframe: string, since?: number, limit?: number): Promise<readonly unknown[]>
   watchOHLCV(symbol: string, timeframe: string): Promise<readonly unknown[]>
   unWatchOHLCV?(symbol: string, timeframe?: string): Promise<unknown>
   watchOrderBook?(symbol: string): Promise<unknown>
@@ -42,7 +42,7 @@ export interface HyperliquidConnectorOptions {
 /** Hyperliquid connector contract: public BTCUSDT market data plus preserved #39 Account Fills. */
 export interface HyperliquidConnector extends AccountFillsConnector {
   readonly orderBookAvailableData: readonly OrderBookCapability[]
-  fetchCandleHistory(instrument: string, timeframe: Timeframe): Promise<readonly Candle[]>
+  fetchCandleHistory(instrument: string, timeframe: Timeframe, older?: { before: number; limit: number }): Promise<readonly Candle[]>
   subscribeCandles(instrument: string, timeframe: Timeframe, listener: CandlesListener): CandlesSubscription
   subscribeOrderBook(instrument: string, listener: OrderBookListener): OrderBookSubscription
 }
@@ -175,15 +175,22 @@ export function createHyperliquidConnector(options: HyperliquidConnectorOptions 
         notifyError: (error) => notifyListenerError(listener, error),
       })
     },
-    async fetchCandleHistory(instrument: string, timeframe: Timeframe): Promise<readonly Candle[]> {
+    async fetchCandleHistory(instrument: string, timeframe: Timeframe, older?: { before: number; limit: number }): Promise<readonly Candle[]> {
       if (instrument !== MARKET_INSTRUMENT) throw new Error(`Unsupported instrument "${instrument}" for ${HYPERLIQUID_IDENTITY.id}.`)
       if (!isTimeframe(timeframe)) throw new Error(`Unsupported timeframe "${timeframe}" for ${HYPERLIQUID_IDENTITY.id}.`)
+      if (older !== undefined && (!Number.isSafeInteger(older.before) || older.before < 0 || !Number.isSafeInteger(older.limit) || older.limit <= 0)) {
+        throw new Error(`Invalid older candle page for ${HYPERLIQUID_IDENTITY.id}.`)
+      }
       const client = await createMarketExchange()
       try {
-        const rows = await client.fetchOHLCV(CCXT_SYMBOL, timeframe)
+        // Older pages request CCXT's fetchOHLCV window [before - limit * interval, before) and filter
+        // strictly older than the boundary; callers without a page request keep the latest window.
+        const rows = older === undefined
+          ? await client.fetchOHLCV(CCXT_SYMBOL, timeframe)
+          : await client.fetchOHLCV(CCXT_SYMBOL, timeframe, Math.max(0, older.before - older.limit * TIMEFRAME_MS[timeframe]), older.limit)
         if (!Array.isArray(rows)) throw new Error('CCXT fetchOHLCV returned a non-array response.')
         const byOpenTime = new Map<number, Candle>()
-        for (const raw of rows) { const candle = normaliseHyperliquidCandle(raw, instrument, timeframe); if (candle !== null) byOpenTime.set(candle.openTime, candle) }
+        for (const raw of rows) { const candle = normaliseHyperliquidCandle(raw, instrument, timeframe); if (candle !== null && (older === undefined || candle.openTime < older.before)) byOpenTime.set(candle.openTime, candle) }
         return [...byOpenTime.values()].sort((a, b) => a.openTime - b.openTime)
       } finally { try { await client.close?.() } catch { /* teardown is best effort */ } }
     },
