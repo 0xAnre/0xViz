@@ -124,7 +124,7 @@ export function LiquidationsTableHeader({ instanceId, registry = moduleRegistry 
   const [state, update] = useLiquidationsTableWidgetState(instanceId), { selection } = state, availability = liquidationsTableMenuAvailability(selection)
   const select = (field: LiquidationsTableSelectionField, value: string) => update((current) => ({ ...current, selection: applyLiquidationsTableSelection(current.selection, field, value) }))
   return (
-    <div data-liquidations-table-controls="" className="flex min-w-0 flex-wrap items-center gap-1" onMouseDown={stopDrag} onTouchStart={stopDrag} onPointerDown={stopDrag}>
+    <div data-liquidations-table-controls="" className="flex min-w-0 flex-1 flex-nowrap items-center gap-1 overflow-x-auto" onMouseDown={stopDrag} onTouchStart={stopDrag} onPointerDown={stopDrag}>
       <LiquidationsTableSelect menu="connector" label="Connector" placeholder="Connector" value={selection.connectorId} disabled={!availability.connector} title={availability.connector ? 'Connector' : LIQUIDATIONS_TABLE_MENU_REASONS.connector} onChange={(value) => select('connectorId', value)} options={liquidationsTableConnectorOptions(registry)} />
       <LiquidationsTableSelect menu="instrument" label="Instrument" placeholder="Instrument" value={selection.instrument} disabled={!availability.instrument} title={availability.instrument ? 'Instrument' : LIQUIDATIONS_TABLE_MENU_REASONS.instrument} onChange={(value) => select('instrument', value)} options={liquidationsTableInstrumentOptions(registry, selection.connectorId)} />
       <LiquidationsTableSelect menu="data-type" label="Data type" placeholder="Data type" value={selection.dataType} disabled={!availability.dataType} title={availability.dataType ? 'Data type' : LIQUIDATIONS_TABLE_MENU_REASONS.dataType} onChange={(value) => select('dataType', value)} options={liquidationsTableDataTypeOptions(registry, selection.connectorId, selection.instrument)} />
@@ -162,7 +162,7 @@ export function LiquidationsTableBody({ instanceId, engine = liquidationsEngine 
 /** Liquidations Table Tool implementing the Tool contract; metadata/registration helper below is for INT-6. */
 export const LiquidationsTableTool: Tool = {
   identity: { id: LIQUIDATIONS_TABLE_ID, displayName: LIQUIDATIONS_TABLE_NAME, version: LIQUIDATIONS_TABLE_VERSION, author: LIQUIDATIONS_TABLE_AUTHOR },
-  defaultSize: { w: 12, h: 18 }, supportedData: LIQUIDATIONS_TABLE_SUPPORTED_DATA, header: LiquidationsTableHeader, body: LiquidationsTableBody,
+  defaultSize: { w: 18, h: 12 }, supportedData: LIQUIDATIONS_TABLE_SUPPORTED_DATA, header: LiquidationsTableHeader, body: LiquidationsTableBody,
 }
 /** INT-6 integration helper: static metadata record plus the Tool implementation to register/host. */
 export function liquidationsTableRegistration(): { readonly metadata: ToolMetadata; readonly tool: Tool } {

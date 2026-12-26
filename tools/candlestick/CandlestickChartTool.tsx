@@ -495,7 +495,7 @@ export function CandlestickChartBody({ instanceId }: ToolViewProps) {
 /** Candlestick Chart Tool implementing the existing Tool contract and static registry metadata. */
 export const CandlestickChartTool: Tool = {
   identity: { id: 'candlestick-chart', displayName: 'Candlestick Chart', version: '0.1.0', author: '0xViz' },
-  defaultSize: { w: 12, h: 18 },
+  defaultSize: { w: 18, h: 14 },
   supportedData: CANDLESTICK_CHART_SUPPORTED_DATA,
   header: CandlestickChartHeader,
   body: CandlestickChartBody,
