@@ -7,6 +7,7 @@ export {
   failSharedStream, publishToConsumers, releaseConsumer, reportListenerError, sharedStreamKey, stopUpstream,
 } from './sharedStream.ts'
 export { createTradesEngine, TRADES_SERIES_CAPACITY } from './tradesEngine.ts'
+export type { CandlesEngine, OlderCandlesRequest, OlderCandlesResult } from './candlesEngine.ts'
 export type {
   IndicatorDataBinding, IndicatorDataEngines, IndicatorEngine, IndicatorInputBinding, IndicatorListener,
   IndicatorRequest, IndicatorSubscription, IndicatorUpstreamBinding,
