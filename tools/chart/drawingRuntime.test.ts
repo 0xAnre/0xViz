@@ -8,10 +8,12 @@ import { attachAnalysisLayer, chartAnalysisState, setAnalysisDrawingState } from
 import { CHART_ANALYSIS_MODULES } from './analysisModules.ts'
 import { analysisMenuOptions, type ChartLayerSeries } from './chartHost.ts'
 import {
-  DRAWING_STATUS_LABELS, createChartDrawingSession, drawingKeyAction, drawingStorageKey, priceToleranceForPixels,
-  type DrawingKeyValueStorage,
+  DEFAULT_DRAWING_COLORS, DRAWING_STATUS_LABELS, createChartDrawingSession, drawingKeyAction, drawingStorageKey, paintDrawingCommands,
+  priceToleranceForPixels, type DrawingKeyValueStorage,
 } from './drawingRuntime.ts'
-import { connectDrawingHost } from '../drawings/index.ts'
+import { buildDrawingScene, connectDrawingHost, createDrawingToolRegistry } from '../drawings/index.ts'
+import { lineTool } from '../drawings/line/index.ts'
+import { rectangleTool } from '../drawings/rectangle/index.ts'
 
 let checks = 0
 function check(condition: unknown, message: string): asserts condition { if (!condition) throw new Error(`FAIL: ${message}`); checks += 1 }
@@ -81,7 +83,7 @@ eq(reloaded.snapshot().selection, undefined, 'restore does not invent a selectio
 reloaded.select({ drawingId: 'line-1' })
 same(reloaded.snapshot().selection, { drawingId: 'line-1' }, 'drawing selection updates snapshot')
 reloaded.updateSetting('line-1', 'color', 'var(--up)')
-same(reloaded.snapshot().drawings.find((drawing) => drawing.id === 'line-1')?.settings, { color: 'var(--up)', width: 2, opacity: 1 }, 'settings edit merges one key while preserving other settings')
+same(reloaded.snapshot().drawings.find((drawing) => drawing.id === 'line-1')?.settings, { color: 'var(--up)', width: 2, opacity: 1, lineStyle: 'solid' }, 'settings edit merges one key while preserving other settings')
 reloaded.setVisible('line-1', false)
 eq(reloaded.snapshot().drawings.find((drawing) => drawing.id === 'line-1')?.visible, false, 'visibility toggle hides a drawing')
 const hiddenSnapshot = JSON.stringify(reloaded.snapshot().drawings)
@@ -199,6 +201,40 @@ hostSession.select({ drawingId: 'line-1' }); hostSession.deleteSelected()
 eq(hostSession.snapshot().drawings.length, 0, 'deleteSelected removes the selected drawing')
 const priceHost = { toPoint: (_x: number, y: number) => ({ time: T0, price: 1000 - y * 10 }) }
 eq(priceToleranceForPixels(priceHost, 0, 10, 6), 60, 'pixel hit tolerance converts to price units from the host scale')
+
+// Canvas painting applies resolved line style dash patterns while solid strokes and fills stay undashed.
+function fakeCanvasContext() {
+  const dashes: number[][] = [], strokes: { style: string; width: number; dash: number[] }[] = []
+  let currentDash: number[] = []
+  const ctx = {
+    globalAlpha: 1, strokeStyle: '', fillStyle: '', lineWidth: 1, lineJoin: 'miter',
+    save() {}, restore() {}, beginPath() {}, moveTo() {}, lineTo() {}, arc() {}, fill() {}, fillRect() {},
+    setLineDash(segments: number[]) { currentDash = [...segments]; dashes.push(currentDash) },
+    stroke() { strokes.push({ style: String(ctx.strokeStyle), width: ctx.lineWidth, dash: [...currentDash] }) },
+  }
+  return { ctx, dashes, strokes }
+}
+const paintHost = { toPoint: () => ({ time: T0, price: 0 }), toPixel: (point: DrawingPoint) => ({ x: (point.time - T0) / 1000, y: 42_500 - point.price }) }
+const paintRegistry = createDrawingToolRegistry([lineTool, rectangleTool])
+const paintScene = buildDrawingScene({
+  drawings: [
+    lineTool.create('line-dotted', [p1, p2], { color: '#ffffff', width: 2, opacity: 1, lineStyle: 'dotted' }),
+    lineTool.create('line-solid', [p1, p2]), rectangleTool.create('rectangle-solid', [p1, p2]),
+  ],
+  registry: paintRegistry, colors: DEFAULT_DRAWING_COLORS, host: paintHost,
+})
+const painted = fakeCanvasContext()
+paintDrawingCommands(painted.ctx as unknown as CanvasRenderingContext2D, paintScene.commands)
+same(painted.dashes, [[2, 3], []], 'dotted line strokes use the [2, 3] dash pattern while solid lines stay undashed')
+same(painted.strokes.map((stroke) => stroke.dash), [[2, 3], []], 'painted strokes apply the dash pattern for dotted lines only')
+eq(painted.strokes.length, 2, 'two line strokes paint while the rectangle fills without extra stroke calls')
+const polylineScene = [
+  { kind: 'polyline' as const, drawingId: 'p-dotted', seriesKey: 'vwap', points: [{ x: 0, y: 0 }, { x: 10, y: 10 }], style: { color: '#ffffff', lineWidth: 2, opacity: 1, lineStyle: 'dotted' as const } },
+  { kind: 'polyline' as const, drawingId: 'p-solid', seriesKey: 'vwap', points: [{ x: 0, y: 0 }, { x: 10, y: 10 }], style: { color: '#ffffff', lineWidth: 2, opacity: 1, lineStyle: 'solid' as const } },
+]
+const paintedPolylines = fakeCanvasContext()
+paintDrawingCommands(paintedPolylines.ctx as unknown as CanvasRenderingContext2D, polylineScene)
+same(paintedPolylines.strokes.map((stroke) => stroke.dash), [[2, 3], []], 'polyline strokes honor resolved dotted and solid line styles')
 
 // Boundary checks: lazy library loading, no direct WebSocket, generic host/UI, expected integration hooks.
 const runtimeSource = readFileSync(new URL('./drawingRuntime.ts', import.meta.url), 'utf8')

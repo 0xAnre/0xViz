@@ -9,14 +9,14 @@ import {
 import { DEFAULT_HANDLE_RADIUS, hitTestDrawingHandle } from './host.ts'
 import { lineEndpoints } from './line/index.ts'
 import { rectangleBounds } from './rectangle/index.ts'
-import { drawingRenderPlan, type DrawingRenderStyle, type DrawingThemeColors } from './render.ts'
+import { drawingRenderPlan, type DrawingLineStyle, type DrawingRenderStyle, type DrawingThemeColors } from './render.ts'
 import type { DrawingToolRegistry } from './registry.ts'
 import type { DrawingStore } from './store.ts'
 
 /** Pixel coordinate resolved through the chart drawing host for one chart-plane point. */
 export interface DrawingScenePixel { readonly x: number; readonly y: number }
 export interface DrawingSceneHost { toPixel(point: DrawingPoint): DrawingScenePixel | undefined }
-export interface DrawingSceneStyle { readonly color: string; readonly lineWidth: number; readonly opacity: number }
+export interface DrawingSceneStyle { readonly color: string; readonly lineWidth: number; readonly opacity: number; readonly lineStyle: DrawingLineStyle }
 export interface DrawingSceneError { readonly drawingId?: string; readonly message: string }
 
 /** Canvas-neutral drawing render commands produced only from existing tool geometry/output/style helpers. */
@@ -52,7 +52,7 @@ export interface DrawingSceneSummary {
   readonly seriesKeys: readonly string[]
 }
 
-const styleOf = (style: DrawingRenderStyle): DrawingSceneStyle => ({ color: style.color, lineWidth: style.lineWidth, opacity: style.opacity })
+const styleOf = (style: DrawingRenderStyle): DrawingSceneStyle => ({ color: style.color, lineWidth: style.lineWidth, opacity: style.opacity, lineStyle: style.lineStyle })
 const handleBackground = (colors: DrawingThemeColors): string => {
   const background = colors.background
   return background && background !== 'transparent' ? background : '#111111'

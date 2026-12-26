@@ -9,8 +9,8 @@ import { setAnalysisDrawingState } from './analysisHost.ts'
 import { CHART_ANALYSIS_MODULES } from './analysisModules.ts'
 import { appendDrawingAnchor } from './chartHost.ts'
 import {
-  DEFAULT_HANDLE_RADIUS, buildDrawingScene, connectDrawingHost, createDrawingStore, createDrawingToolRegistry, hitTestChartContext,
-  hitTestDrawingHandle, summarizeDrawingScene,
+  DEFAULT_HANDLE_RADIUS, buildDrawingScene, connectDrawingHost, createDrawingStore, createDrawingToolRegistry, drawingLineDashPattern,
+  hitTestChartContext, hitTestDrawingHandle, summarizeDrawingScene,
 } from '../drawings/index.ts'
 
 /** Per-chart drawing persistence namespace; one key per chart widget instance scope. */
@@ -344,17 +344,20 @@ export interface ChartDrawingRuntime {
   dispose(): void
 }
 
-function paintCommands(ctx: CanvasRenderingContext2D, commands: ReturnType<typeof buildDrawingScene>['commands']): void {
+/** Paints canvas-neutral scene commands; strokes apply the resolved line style dash pattern. */
+export function paintDrawingCommands(ctx: CanvasRenderingContext2D, commands: ReturnType<typeof buildDrawingScene>['commands']): void {
   for (const command of commands) {
     ctx.save()
     if (command.kind === 'segment') {
       ctx.globalAlpha = command.style.opacity; ctx.strokeStyle = command.style.color; ctx.lineWidth = command.style.lineWidth
+      ctx.setLineDash([...drawingLineDashPattern(command.style.lineStyle)])
       ctx.beginPath(); ctx.moveTo(command.x1, command.y1); ctx.lineTo(command.x2, command.y2); ctx.stroke()
     } else if (command.kind === 'rect') {
       ctx.globalAlpha = command.style.opacity; ctx.fillStyle = command.style.color; ctx.fillRect(command.x, command.y, command.width, command.height)
     } else if (command.kind === 'polyline') {
       if (command.points.length >= 2) {
         ctx.globalAlpha = command.style.opacity; ctx.strokeStyle = command.style.color; ctx.lineWidth = command.style.lineWidth; ctx.lineJoin = 'round'
+        ctx.setLineDash([...drawingLineDashPattern(command.style.lineStyle)])
         ctx.beginPath(); ctx.moveTo(command.points[0].x, command.points[0].y)
         for (let index = 1; index < command.points.length; index += 1) ctx.lineTo(command.points[index].x, command.points[index].y)
         ctx.stroke()
@@ -415,7 +418,7 @@ export function attachChartDrawingRuntime(options: ChartDrawingRuntimeOptions): 
       ctx.save()
       ctx.beginPath(); ctx.rect(offsetX, offsetY, paneWidth, paneHeight); ctx.clip()
       ctx.translate(offsetX, offsetY)
-      paintCommands(ctx, scene.commands)
+      paintDrawingCommands(ctx, scene.commands)
       ctx.restore()
       const summary = summarizeDrawingScene(scene)
       Object.assign(overlay.dataset, {
