@@ -1,9 +1,12 @@
 /** Deterministic candlestick checks (menu flow, shared series requests, colours, candle mapping, metadata, lazy imports). */
+// @ts-ignore project test harness lacks @types/node declarations
 import { readFileSync } from 'node:fs'
 import { TIMEFRAMES, candleSeriesKey, type Candle } from '../../contracts/index.ts'
 import { MODULE_METADATA, moduleRegistry } from '../../app/modules.ts'
+import { analysisMenuOptions } from '../chart/chartHost.ts'
+import { CHART_ANALYSIS_MODULES } from '../chart/analysisModules.ts'
 import {
-  CANDLESTICK_CHART_ID, EMPTY_SELECTION, alphaColor, applySelection, chartColors, compatibleConnectors,
+  CANDLESTICK_CHART_ID, EMPTY_SELECTION, alphaColor, applySelection, chartColors, compatibleConnectors, createIndicatorLayer,
   cssColorToRgb, instrumentLabel, instrumentsFor, menuAvailability, selectionRequest, toChartCandles,
 } from './chartModel.ts'
 
@@ -62,11 +65,30 @@ const metadata = MODULE_METADATA.find((record) => record.id === CANDLESTICK_CHAR
 check(metadata?.type === 'tool' && metadata.displayName === 'Candlestick Chart' && metadata.version === '0.1.0' && metadata.author === '0xViz', 'Candlestick Chart metadata registered')
 same(metadata?.capabilities, [{ dataType: 'candles', instruments: ['BTCUSDT'] }], 'metadata declares candles BTCUSDT')
 check(JSON.stringify(moduleRegistry.get('binance-usdm')?.capabilities).includes('"candles"'), 'Binance USD-M declares candles')
+const indicators = CHART_ANALYSIS_MODULES.indicators
+same(indicators.map((indicator) => indicator.identity.id), MODULE_METADATA.filter((record) => record.type === 'indicator').map((record) => record.id), 'registered indicator implementations mirror all metadata records')
+const indicatorOptions = analysisMenuOptions('indicator', MODULE_METADATA, CHART_ANALYSIS_MODULES, true)
+check(indicatorOptions.length === 7 && indicatorOptions.every((option) => !option.disabled && option.reason === undefined), 'Indicators menu enables all seven installed indicators once data is selected')
+check(analysisMenuOptions('indicator', MODULE_METADATA, CHART_ANALYSIS_MODULES, false).every((option) => option.disabled && option.reason === 'Select Exchange, Symbol and Timeframe first.'), 'Indicators menu stays disabled with the selection reason until data selection is complete')
+const toolOptions = analysisMenuOptions('drawing-tool', MODULE_METADATA, CHART_ANALYSIS_MODULES, true)
+check(toolOptions.length === 4 && toolOptions.every((option) => option.disabled && option.reason === 'Implementation is not installed.'), 'drawing tools stay separate and uninstalled until their registration task')
+const ema = indicators.find((indicator) => indicator.identity.id === 'ema')!, rsi = indicators.find((indicator) => indicator.identity.id === 'rsi')!, distance = indicators.find((indicator) => indicator.identity.id === 'rolling-vwap-distance')!
+const emaLayer = createIndicatorLayer([], ema)
+same(emaLayer.attachment, { id: 'ema-1', moduleId: 'ema', placement: 'overlay', settings: { period: 13 }, visible: true }, 'adding EMA creates an overlay layer with parameter defaults'); same(emaLayer.descriptors, ema.outputs, 'indicator layer uses the module output descriptors')
+const rsiLayer = createIndicatorLayer([emaLayer], rsi), secondRsi = createIndicatorLayer([emaLayer, rsiLayer], rsi)
+same([rsiLayer.attachment.id, rsiLayer.attachment.paneOrder, secondRsi.attachment.id, secondRsi.attachment.paneOrder], ['rsi-1', 1, 'rsi-2', 2], 'pane indicators get unique ids and sequential pane order')
+same(createIndicatorLayer([], distance).attachment.settings, {}, 'distance layer carries no own parameters; upstream defaults come from indicator metadata')
+eq(createIndicatorLayer([rsiLayer, secondRsi], rsi).attachment.id, 'rsi-3', 'adding after a removal avoids reusing an existing layer id')
 const toolSource = readFileSync(new URL('./CandlestickChartTool.tsx', import.meta.url), 'utf8')
 const runtimeSource = toolSource.replace(/import type[\s\S]*?from 'lightweight-charts'\n/, '')
 check(!runtimeSource.includes("from 'lightweight-charts'"), 'no static lightweight-charts runtime import')
 check(toolSource.includes("import('lightweight-charts')"), 'Lightweight Charts is dynamically imported')
 check(!/(?:from|import\()\s*['"]ccxt/i.test(toolSource), 'chart Tool has no CCXT import')
+check(toolSource.includes('createIndicatorLayer(') && toolSource.includes('chartIndicatorRuntime.subscribe('), 'chart Tool adds indicator layers and wires the shared indicator runtime')
+const indicatorRuntimeSource = readFileSync(new URL('../chart/indicatorRuntime.ts', import.meta.url), 'utf8')
+check(indicatorRuntimeSource.includes('createOrderBookImbalanceStream(') && indicatorRuntimeSource.includes('createIndicatorEngine(') && indicatorRuntimeSource.includes('indicatorDefaultSettings') && !/(?:from|import\()\s*['"](?:ccxt|lightweight-charts)/.test(indicatorRuntimeSource), 'indicator runtime reuses the native engine, defaults and OBI stream helper without direct CCXT or chart-library imports')
+const uiSource = readFileSync(new URL('../../ui/chart/ChartAnalysisUi.tsx', import.meta.url), 'utf8')
+check(uiSource.includes('data-layer-setting=') && uiSource.includes('data-layer-status=') && !/\b(?:ema|rsi|cvd|vwap|liquidation)\b/i.test(uiSource), 'chart analysis UI stays generic while rendering layer status and settings controls')
 const modulesSource = readFileSync(new URL('../../app/modules.ts', import.meta.url), 'utf8')
 check(!modulesSource.includes('lightweight-charts') && !modulesSource.includes('CandlestickChartTool'), 'menu metadata loads no chart implementation or library')
 console.log(`PASS: candlestick chart checks (${checks} assertions)`)

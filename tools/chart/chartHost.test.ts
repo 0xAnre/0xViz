@@ -1,4 +1,5 @@
 /** Deterministic chart analysis host checks: menu state, panes, series mapping, drawing hooks, theme tokens and boundaries. */
+// @ts-ignore project test harness lacks @types/node declarations
 import { readFileSync } from 'node:fs'
 import type { DrawingTool, Indicator, LayerAttachment, ModuleMetadata } from '../../contracts/index.ts'
 import { chartColors, cssColorToRgb } from '../candlestick/chartModel.ts'
@@ -23,7 +24,7 @@ const drawingTool = {
 const metadata: readonly ModuleMetadata[] = [{ type: 'indicator', capabilities: [], ...identity('ema', 'EMA') }, { type: 'drawing-tool', capabilities: [], ...identity('line', 'Line') }, { type: 'indicator', capabilities: [], ...identity('rsi', 'RSI') }]; const partial = { indicators: [ema], drawingTools: [drawingTool] }
 const blocked = analysisMenuOptions('indicator', metadata, partial, false); same(blocked.map((option) => option.disabled), [true, true], 'no data selection disables every indicator item')
 same(analysisMenuOptions('indicator', metadata, partial, true), [{ id: 'ema', label: 'EMA', disabled: false, reason: undefined }, { id: 'rsi', label: 'RSI', disabled: true, reason: 'Implementation is not installed.' }], 'registered implementations enable only installed items')
-same(analysisMenuOptions('drawing-tool', metadata, partial, true), [{ id: 'line', label: 'Line', disabled: false, reason: undefined }], 'registered drawing tools enable their menu items'); same(analysisMenuOptions('indicator', metadata, CHART_ANALYSIS_MODULES, true).map((option) => option.disabled), [true, true], 'empty static registry leaves indicator items disabled')
+same(analysisMenuOptions('drawing-tool', metadata, partial, true), [{ id: 'line', label: 'Line', disabled: false, reason: undefined }], 'registered drawing tools enable their menu items'); same(analysisMenuOptions('indicator', metadata, CHART_ANALYSIS_MODULES, true).map((option) => option.disabled), [false, false], 'static registry implementations enable their metadata menu items')
 same(indicatorDefaultSettings(ema), { period: 13, mode: 'fast' }, 'indicator settings seed parameter defaults')
 const layer = (id: string, placement: LayerAttachment['placement'], extra: Partial<LayerAttachment> = {}): ChartLayerSeries => ({
   attachment: { id, moduleId: id, placement, settings: {}, visible: true, ...extra }, descriptors: [{ key: 'value', label: id.toUpperCase(), kind: placement === 'pane' ? 'histogram' : 'line' }],
@@ -36,11 +37,11 @@ const reordered = movePaneLayer(baseLayers, 'liq', 'up'), abovePrice = movePaneL
 same(orderedPaneSlots(reordered).map((slot) => (slot.price ? 'price' : slot.id)), ['price', 'liq', 'rsi'], 'moving a pane up swaps its order')
 same(orderedPaneSlots(abovePrice).map((slot) => (slot.price ? 'price' : slot.id)), ['liq', 'price', 'rsi'], 'moving a pane up can place it above the price pane')
 eq(abovePrice.find((item) => item.attachment.id === 'liq')?.attachment.paneOrder, -1, 'pane order decreases above the price pane')
-same(toAnalysisChartData([{ time: 1_700_000_000_999, value: 42 }]), [{ time: 1_700_000_000, value: 42 }], 'analysis points map UTC milliseconds to chart seconds')
+same(toAnalysisChartData([{ time: 1_700_000_000_999, value: 42 }]), [{ time: 1_700_000_000, value: 42 }], 'analysis points map UTC milliseconds to chart seconds'); same(toAnalysisChartData([{ time: 1_700_000_000_000, value: 1 }, { time: 1_700_000_000_900, value: 2 }, { time: 1_700_000_001_000, value: 3 }]), [{ time: 1_700_000_000, value: 2 }, { time: 1_700_000_001, value: 3 }], 'analysis points sharing one chart second keep the latest value')
 same(seriesForDescriptor(paneA, 'value').map((point) => point.value), [10, 5], 'layer series resolve by descriptor key')
 const firstAnchor = appendDrawingAnchor(drawingTool, [], { time: 1_700_000_000_000, price: 42_000 }); check(!firstAnchor.complete && firstAnchor.anchors.length === 1, 'drawing host collects the first anchor')
 const secondAnchor = appendDrawingAnchor(drawingTool, firstAnchor.anchors, { time: 1_700_000_300_000, price: 42_500 }); check(secondAnchor.complete && secondAnchor.anchors.length === 2, 'drawing host completes after the declared anchor count')
-const drawing = drawingTool.create('line-1', secondAnchor.anchors); same(hitTestDrawings([drawing], [drawingTool], { time: 1_700_000_000_000, price: 42_001 }, 2), { drawingId: 'line-1' }, 'drawing hit test selects within tolerance')
+const drawing = drawingTool.create('line-1', secondAnchor.anchors, drawingTool.defaultSettings); same(hitTestDrawings([drawing], [drawingTool], { time: 1_700_000_000_000, price: 42_001 }, 2), { drawingId: 'line-1' }, 'drawing hit test selects within tolerance')
 eq(hitTestDrawings([drawing], [drawingTool], { time: 1_700_000_000_000, price: 42_100 }, 2), undefined, 'drawing hit test ignores points outside tolerance')
 eq(editDrawingHandle([drawing], [drawingTool], 'line-1', 'point-1', { time: 1_700_000_300_000, price: 42_600 })[0].points[1].price, 42_600, 'handle edit updates drawing geometry through the contract')
 const themed = chartColors({
@@ -53,5 +54,6 @@ const hostSource = readFileSync(new URL('./analysisHost.ts', import.meta.url), '
 check(!hostSource.replace(/import type[\s\S]*?from 'lightweight-charts'\n/, '').includes("from 'lightweight-charts'"), 'analysis host has no static runtime chart-library import')
 check(hostSource.includes('pane.moveTo(') && hostSource.includes('.setHeight(') && hostSource.includes('pane.addSeries(') && !/\b(?:ema|rsi|vwap|liquidation)\b/i.test(hostSource), 'analysis host uses generic native pane APIs with no per-feature conditions')
 check(hostSource.includes('import.meta.env.DEV') && hostSource.includes('__vizChartTestHarness') && hostSource.includes('drawing: chartDrawingHost'), 'preview harness and drawing hooks are DEV-only/generic')
-same(CHART_ANALYSIS_MODULES, { indicators: [], drawingTools: [] }, 'static analysis registration table starts empty and contract-driven')
+same(CHART_ANALYSIS_MODULES.indicators.map((indicator) => indicator.identity.id), ['cvd', 'ema', 'order-book-imbalance', 'rolling-vwap', 'rolling-vwap-distance', 'rsi', 'time-based-vwap'], 'static registration table installs every indicator in metadata order')
+same(CHART_ANALYSIS_MODULES.drawingTools, [], 'drawing tools stay separate until their registration task')
 console.log(`PASS: chart analysis host checks (${checks} assertions)`)

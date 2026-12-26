@@ -1,6 +1,6 @@
 import { useCallback, useSyncExternalStore } from 'react'
 import type { IChartApi, IPaneApi, ISeriesApi, MouseEventParams, SeriesType, Time, UTCTimestamp } from 'lightweight-charts'
-import type { AnalysisSeriesDescriptor, Drawing, DrawingPoint, DrawingSelection, DrawingTool } from '../../contracts/index.ts'
+import type { AnalysisSeries, AnalysisSeriesDescriptor, Drawing, DrawingPoint, DrawingSelection, DrawingTool } from '../../contracts/index.ts'
 import { appendDrawingAnchor, movePaneLayer, orderedPaneSlots, seriesForDescriptor, toAnalysisChartData, type ChartLayerSeries } from './chartHost.ts'
 type LightweightChartsModule = typeof import('lightweight-charts')
 export interface ChartAnalysisState { readonly layers: readonly ChartLayerSeries[]; readonly activeDrawingToolId: string; readonly drawings: readonly Drawing[]; readonly selection?: DrawingSelection }
@@ -25,6 +25,12 @@ export function attachAnalysisLayer(instanceId: string, layer: ChartLayerSeries)
 }
 export function removeAnalysisLayer(instanceId: string, layerId: string): void {
   updateAnalysis(instanceId, (state) => ({ ...state, layers: state.layers.filter((item) => item.attachment.id !== layerId) }))
+}
+export function setAnalysisLayerSeries(instanceId: string, layerId: string, series: readonly AnalysisSeries[]): void {
+  updateAnalysis(instanceId, (state) => state.layers.some((item) => item.attachment.id === layerId) ? { ...state, layers: state.layers.map((item) => item.attachment.id === layerId ? { ...item, series } : item) } : state)
+}
+export function setAnalysisLayerSetting(instanceId: string, layerId: string, key: string, value: string | number | boolean): void {
+  updateAnalysis(instanceId, (state) => state.layers.some((item) => item.attachment.id === layerId) ? { ...state, layers: state.layers.map((item) => item.attachment.id === layerId ? { ...item, attachment: { ...item.attachment, settings: { ...item.attachment.settings, [key]: value } } } : item) } : state)
 }
 export function setAnalysisLayerVisible(instanceId: string, layerId: string, visible: boolean): void {
   updateAnalysis(instanceId, (state) => ({ ...state, layers: state.layers.map((item) => item.attachment.id === layerId ? { ...item, attachment: { ...item.attachment, visible } } : item) }))

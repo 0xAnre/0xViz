@@ -44,9 +44,15 @@ export function movePaneLayer(layers: readonly ChartLayerSeries[], layerId: stri
   const priceIndex = slots.indexOf(''), orders = new Map(slots.map((id, position) => [id, position - priceIndex]))
   return layers.map((layer) => { const order = orders.get(layer.attachment.id); return order === undefined ? layer : { ...layer, attachment: { ...layer.attachment, paneOrder: order } } })
 }
-/** Analysis points are UTC milliseconds; Lightweight Charts uses UTC seconds. */
+/** Analysis points are UTC milliseconds; Lightweight Charts uses UTC seconds; samples sharing one second keep the latest value. */
 export function toAnalysisChartData(points: readonly AnalysisPoint[]): { time: number; value: number }[] {
-  return points.map(({ time, value }) => ({ time: Math.floor(time / 1000), value }))
+  const data: { time: number; value: number }[] = []
+  for (const { time, value } of points) {
+    const seconds = Math.floor(time / 1000), last = data.at(-1)
+    if (last?.time === seconds) last.value = value
+    else if (!last || last.time < seconds) data.push({ time: seconds, value })
+  }
+  return data
 }
 export function seriesForDescriptor(layer: ChartLayerSeries, key: string): readonly AnalysisPoint[] {
   return layer.series.find((series) => series.key === key)?.points ?? []
