@@ -18,7 +18,7 @@ function equal(actual: unknown, expected: unknown, message: string): void {
 }
 
 const EXPECTED_IDS = [
-  'kpi-card', 'candlestick-chart', 'trades-table',
+  'kpi-card', 'candlestick-chart', 'trades-table', 'liquidations-table',
   'binance-usdm', 'hyperliquid', 'lighter', 'marketlens', 'mdv', 'polymarket',
   'cvd', 'ema', 'order-book-imbalance', 'rolling-vwap', 'rolling-vwap-distance', 'rsi', 'time-based-vwap',
   'line', 'rectangle', 'anchored-vwap', 'fixed-range-volume-profile',
@@ -27,7 +27,7 @@ const EXPECTED_IDS = [
 equal(MODULE_METADATA.length, EXPECTED_IDS.length, 'static table holds every existing tool, connector, indicator, drawing tool and layer record')
 check(EXPECTED_IDS.every((id) => moduleRegistry.get(id) !== undefined), 'every expected existing module ID is registered')
 equal(moduleRegistry.list().length, EXPECTED_IDS.length, 'list() returns every record')
-equal(moduleRegistry.list('tool').map((record) => record.id).join(','), 'kpi-card,candlestick-chart,trades-table', 'list(tool) returns the three existing Tools')
+equal(moduleRegistry.list('tool').map((record) => record.id).join(','), 'kpi-card,candlestick-chart,trades-table,liquidations-table', 'list(tool) returns all four existing Tools')
 equal(moduleRegistry.list('connector').map((record) => record.id).join(','), 'binance-usdm,hyperliquid,lighter,marketlens,mdv,polymarket', 'list(connector) returns the six existing Connectors')
 equal(moduleRegistry.list('indicator').map((record) => record.id).join(','), 'cvd,ema,order-book-imbalance,rolling-vwap,rolling-vwap-distance,rsi,time-based-vwap', 'list(indicator) returns all seven Indicators')
 equal(moduleRegistry.list('drawing-tool').map((record) => record.id).join(','), 'line,rectangle,anchored-vwap,fixed-range-volume-profile', 'list(drawing-tool) returns all four Drawing Tools')
@@ -43,6 +43,10 @@ check(
 equal(moduleRegistry.get('kpi-card')?.displayName, 'KPI Card', 'get(kpi-card) returns metadata')
 equal(moduleRegistry.get('candlestick-chart')?.displayName, 'Candlestick Chart', 'get(candlestick-chart) returns metadata')
 equal(moduleRegistry.get('trades-table')?.displayName, 'Trades Table', 'get(trades-table) returns metadata')
+const liquidationsTable = moduleRegistry.get('liquidations-table')
+check(liquidationsTable?.type === 'tool', 'get(liquidations-table) returns tool metadata')
+const liquidationsCapability = liquidationsTable.capabilities[0] as unknown as { readonly dataType: string; readonly instruments: readonly string[] }
+check(liquidationsTable.displayName === 'Liquidations Table' && liquidationsTable.version === '0.1.0' && liquidationsTable.author === '0xViz' && liquidationsTable.capabilities.length === 1 && liquidationsCapability.dataType === 'liquidations' && liquidationsCapability.instruments.join(',') === 'BTCUSDT', 'Liquidations Table metadata declares identity and the Liquidations BTCUSDT capability')
 const binance = moduleRegistry.get('binance-usdm')
 check(binance?.type === 'connector', 'get(binance-usdm) returns connector')
 check(binance.capabilities.map((capability) => capability.dataType).join(',') === 'trades,candles' && binance.capabilities.every((capability) => capability.instruments.join(',') === 'BTCUSDT'), 'Binance USD-M base capabilities remain Trades and Candles BTCUSDT')

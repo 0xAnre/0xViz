@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import type { Tool } from '@/contracts/index.ts'
 import { CandlestickChartTool } from '@/tools/candlestick/CandlestickChartTool'
 import { KpiCardTool } from '@/tools/kpi-card/KpiCardTool'
+import { LiquidationsTableTool } from '@/tools/liquidations-table/LiquidationsTableTool'
 import { TradesTableTool } from '@/tools/trades-table/TradesTableTool'
 import { CompatibilityWarning } from '@/ui/compatibility'
 import { devPreviewRequirements } from '@/ui/compatibility/devPreview'
@@ -13,7 +14,7 @@ export const CONTAINER_DRAG_HANDLE_CLASS = 'container-drag-handle'
 /** Selector RGL cancels drags on: the close action must not start a drag. */
 export const CONTAINER_CLOSE_CLASS = 'container-close'
 /** Tools hosted by Container; Canvas's manual Tool choice creates a Container titled with the Tool's display name. */
-export const HOSTED_TOOLS: readonly Tool[] = [TradesTableTool, KpiCardTool, CandlestickChartTool]
+export const HOSTED_TOOLS: readonly Tool[] = [TradesTableTool, KpiCardTool, CandlestickChartTool, LiquidationsTableTool]
 
 export interface ContainerProps {
   id: string
@@ -36,7 +37,8 @@ export function Container({ id, title, onClose, onInteract, requirements, childr
     : undefined
   const effectiveRequirements = requirements ?? previewRequirements
   const report = effectiveRequirements?.length ? validateCompatibility({ modules: effectiveRequirements }) : null
-  const tool = HOSTED_TOOLS.find((candidate) => title === candidate.identity.displayName || title === candidate.identity.id)
+  // Tool display names, or preset Container titles ending with the display name (`BTC Liquidations Table`, `BTC VWAP 15m · Candlestick Chart`).
+  const tool = HOSTED_TOOLS.find((candidate) => title === candidate.identity.displayName || title === candidate.identity.id || title.endsWith(` ${candidate.identity.displayName}`))
   const ToolHeader = tool?.header, ToolBody = tool?.body
 
   return (

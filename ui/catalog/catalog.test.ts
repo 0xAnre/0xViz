@@ -28,7 +28,7 @@ try {
   const { listCatalog, filterCatalog, getCatalogEntry, formatCapability, serializeCatalog, MODULE_TYPE_LABELS } = catalog
 
   const CANONICAL_ORDER = [
-    'candlestick-chart', 'kpi-card', 'trades-table',
+    'candlestick-chart', 'kpi-card', 'liquidations-table', 'trades-table',
     'binance-usdm', 'hyperliquid', 'lighter', 'marketlens', 'mdv', 'polymarket',
     'cvd', 'ema', 'order-book-imbalance', 'rolling-vwap', 'rolling-vwap-distance', 'rsi', 'time-based-vwap',
     'anchored-vwap', 'fixed-range-volume-profile', 'line', 'rectangle',
@@ -40,9 +40,9 @@ try {
     if (!found) throw new Error(`FAIL: missing catalog entry ${id}`)
     return found
   }
-  eq(entries.length, 26, 'catalog lists every installed metadata record')
+  eq(entries.length, 27, 'catalog lists every installed metadata record')
   same(entries.map((item: any) => item.id), CANONICAL_ORDER, 'catalog order is canonical: type then ID')
-  same(['tool', 'connector', 'indicator', 'drawing-tool', 'layer'].map((type) => filterCatalog(entries, { type }).length), [3, 6, 7, 4, 6], 'catalog covers every module type')
+  same(['tool', 'connector', 'indicator', 'drawing-tool', 'layer'].map((type) => filterCatalog(entries, { type }).length), [4, 6, 7, 4, 6], 'catalog covers every module type')
 
   const candlestick = entry('candlestick-chart')
   eq(candlestick.type, 'tool', 'Candlestick Chart type matches registry')
@@ -64,6 +64,15 @@ try {
   eq(tradesTable.displayName, 'Trades Table', 'Trades Table display name matches registry')
   same(tradesTable.capabilities, [{ dataType: 'trades', instruments: ['BTCUSDT'] }], 'Trades Table capabilities match registry')
   same(tradesTable.dataTypes, ['trades'], 'Trades Table data types derive from capabilities')
+  const liquidationsTable = entry('liquidations-table')
+  eq(liquidationsTable.type, 'tool', 'Liquidations Table type matches registry')
+  eq(liquidationsTable.displayName, 'Liquidations Table', 'Liquidations Table display name matches registry')
+  eq(liquidationsTable.version, '0.1.0', 'Liquidations Table version matches registry')
+  eq(liquidationsTable.author, '0xViz', 'Liquidations Table author matches registry')
+  same(liquidationsTable.capabilities, [{ dataType: 'liquidations', instruments: ['BTCUSDT'] }], 'Liquidations Table capabilities match registry')
+  same(liquidationsTable.dataTypes, [], 'Liquidations capability is a typed extended data capability, not a base data type')
+  const liquidationsMetadata = MODULE_METADATA.find((record: any) => record.id === 'liquidations-table')
+  check(liquidationsTable.capabilities[0] !== liquidationsMetadata.capabilities[0] && liquidationsTable.capabilities[0].instruments !== liquidationsMetadata.capabilities[0].instruments, 'catalog copies Liquidations Table capability records')
 
   const binance = entry('binance-usdm')
   eq(binance.type, 'connector', 'Binance USD-M type matches registry')
@@ -114,7 +123,7 @@ try {
 
   const metadataOnly = { list: (type?: any) => moduleRegistry.list(type) }
   same(listCatalog(metadataOnly).map((item: any) => item.id), CANONICAL_ORDER, 'catalog reads only registry.list metadata')
-  same(listCatalog(moduleRegistry, { type: 'tool' }).map((item: any) => item.id), ['candlestick-chart', 'kpi-card', 'trades-table'], 'type filter narrows to tools')
+  same(listCatalog(moduleRegistry, { type: 'tool' }).map((item: any) => item.id), ['candlestick-chart', 'kpi-card', 'liquidations-table', 'trades-table'], 'type filter narrows to tools')
   same(listCatalog(moduleRegistry, { type: 'connector' }).map((item: any) => item.id), ['binance-usdm', 'hyperliquid', 'lighter', 'marketlens', 'mdv', 'polymarket'], 'type filter narrows to connectors')
   same(listCatalog(moduleRegistry, { type: 'indicator' }).map((item: any) => item.id), ['cvd', 'ema', 'order-book-imbalance', 'rolling-vwap', 'rolling-vwap-distance', 'rsi', 'time-based-vwap'], 'type filter narrows to indicators')
   same(listCatalog(moduleRegistry, { type: 'drawing-tool' }).map((item: any) => item.id), ['anchored-vwap', 'fixed-range-volume-profile', 'line', 'rectangle'], 'type filter narrows to drawing tools')
@@ -191,10 +200,10 @@ try {
   check(html.includes('aria-label="Capabilities catalog"') && html.includes('<h2') && html.includes('Capabilities catalog'), 'catalog renders a labelled region and heading')
   check(entries.every((item: any) => html.includes(`data-catalog-entry="${item.id}"`)), 'catalog renders every installed module')
   check(html.includes('data-module-type="layer"') && html.includes('>Layer<'), 'catalog renders layer entries with the Layer type label')
-  check(html.includes('KPI Card') && html.includes('kpi-card') && html.includes('0.1.0') && html.includes('0xViz'), 'catalog renders module identity fields')
-  check(html.includes('trades: BTCUSDT') && html.includes('candles: BTCUSDT') && html.includes('orderBook: BTCUSDT') && html.includes('priceLevels: BTC (liquidation, stop-loss, take-profit)') && html.includes('input:candles') && html.includes('data-catalog-capability'), 'catalog renders base, extended and string capabilities')
+  check(html.includes('KPI Card') && html.includes('kpi-card') && html.includes('Liquidations Table') && html.includes('liquidations-table') && html.includes('0.1.0') && html.includes('0xViz'), 'catalog renders module identity fields including Liquidations Table')
+  check(html.includes('trades: BTCUSDT') && html.includes('candles: BTCUSDT') && html.includes('orderBook: BTCUSDT') && html.includes('liquidations: BTCUSDT') && html.includes('priceLevels: BTC (liquidation, stop-loss, take-profit)') && html.includes('input:candles') && html.includes('data-catalog-capability'), 'catalog renders base, extended and string capabilities including Liquidations Table')
   check(html.includes('Supported data types') && html.includes('Available data types'), 'catalog labels supported and available data types')
-  check(html.includes('role="status"') && html.includes('26 of 26 modules'), 'catalog renders a result count status')
+  check(html.includes('role="status"') && html.includes('27 of 27 modules'), 'catalog renders a result count status')
   check(html.includes('aria-label="Close capabilities catalog"'), 'catalog exposes a labelled close action')
   check(html.includes('bg-card') && html.includes('text-card-foreground') && html.includes('text-muted-foreground') && html.includes('ring-foreground/10'), 'catalog uses semantic theme classes')
   const emptyHtml = render(CapabilitiesCatalog, { entries: [] })

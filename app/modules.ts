@@ -1,5 +1,6 @@
 import type {
   ConnectorMetadata,
+  DataCapability,
   DrawingToolMetadata,
   IndicatorMetadata,
   LayerMetadata,
@@ -26,6 +27,17 @@ const CANDLESTICK_CHART: ToolMetadata = {
 
 /** Metadata for the Trades Table Tool; no Tool implementation is imported here. */
 const TRADES_TABLE: ToolMetadata = { id: 'trades-table', displayName: 'Trades Table', type: 'tool', version: '0.1.0', author: '0xViz', capabilities: [{ dataType: 'trades', instruments: ['BTCUSDT'] }] }
+
+/** Metadata for the Liquidations Table Tool; mirrors LIQUIDATIONS_TABLE_METADATA without importing the Tool implementation. */
+const LIQUIDATIONS_TABLE: ToolMetadata = {
+  id: 'liquidations-table',
+  displayName: 'Liquidations Table',
+  type: 'tool',
+  version: '0.1.0',
+  author: '0xViz',
+  // Liquidations is a typed extended data capability; the Tool contract's base DataCapability union is widened here as in the Tool itself.
+  capabilities: [{ dataType: 'liquidations', instruments: ['BTCUSDT'] }] as unknown as readonly DataCapability[],
+}
 
 /** Metadata for the Binance USD-M Connector; mirrors BINANCE_USDM_AVAILABLE_DATA and BINANCE_USDM_EXTENDED_AVAILABLE_DATA without importing the implementation. */
 const BINANCE_USDM: ConnectorMetadata = {
@@ -103,11 +115,10 @@ const POSITION_MARKERS: LayerMetadata = { id: 'position-markers', displayName: '
 
 /**
  * Single explicit static registration table. Records are plain metadata; later
- * slices attach implementations under these stable IDs. The planned
- * liquidations-table Tool is intentionally not registered until INT-2/INT-6.
+ * slices attach implementations under these stable IDs.
  */
 export const MODULE_METADATA: readonly ModuleMetadata[] = [
-  KPI_CARD, CANDLESTICK_CHART, TRADES_TABLE,
+  KPI_CARD, CANDLESTICK_CHART, TRADES_TABLE, LIQUIDATIONS_TABLE,
   BINANCE_USDM, HYPERLIQUID, LIGHTER, MARKETLENS, MDV, POLYMARKET,
   CVD, EMA, ORDER_BOOK_IMBALANCE, ROLLING_VWAP, ROLLING_VWAP_DISTANCE, RSI, TIME_BASED_VWAP,
   LINE, RECTANGLE, ANCHORED_VWAP, FIXED_RANGE_VOLUME_PROFILE,

@@ -69,7 +69,11 @@ function metadataFromCatalog(entry: CatalogModuleInput): ModuleMetadata {
   const identity = { id: entry.id, displayName: entry.displayName, version: entry.version, author: entry.author }
   if (entry.type === 'tool' || entry.type === 'connector') {
     const capabilities = entry.capabilities.filter((value): value is DataCapability => typeof value !== 'string' && isBaseDataCapability(value))
-    if (entry.type === 'tool') return { ...identity, type: 'tool', capabilities }
+    if (entry.type === 'tool') {
+      // Tools may declare a typed extended data capability (Liquidations Table: liquidations:BTCUSDT); keep it so catalog validation matches the static registry.
+      const toolCapabilities = entry.capabilities.filter((value): value is DataCapability | ExtendedConnectorCapability => typeof value !== 'string')
+      return { ...identity, type: 'tool', capabilities: toolCapabilities as unknown as readonly DataCapability[] }
+    }
     const extendedCapabilities = [
       ...entry.capabilities.filter((value): value is ExtendedConnectorCapability => typeof value !== 'string' && isExtendedConnectorCapability(value)),
       ...(entry.extendedCapabilities ?? []),
