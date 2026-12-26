@@ -1,6 +1,6 @@
 /** Shared chart indicator runtime: six native indicator-engine modules over shared data engines, plus the OBI stream helper. */
-import type { AnalysisSettings, CandleSeriesEngine, Connector, Indicator, IndicatorOutput, Timeframe } from '../../contracts/index.ts'
-import type { IndicatorEngine, IndicatorInputBinding, IndicatorSubscription, OrderBookEngine, TradesEngine } from '../../engine/index.ts'
+import type { AnalysisSettings, Connector, Indicator, IndicatorOutput, Timeframe } from '../../contracts/index.ts'
+import type { CandlesEngine, IndicatorEngine, IndicatorInputBinding, IndicatorSubscription, OrderBookEngine, TradesEngine } from '../../engine/index.ts'
 import { createCandlesEngine, createIndicatorEngine, createOrderBookEngine, createTradesEngine } from '../../engine/index.ts'
 import { connectorEngines, DEFAULT_CONNECTORS, type ConnectorEngineSet } from './connectorRuntime.ts'
 import { cvdIndicator } from '../../indicators/cvd/cvd.ts'
@@ -29,7 +29,7 @@ export interface ChartIndicatorSelection { readonly connectorId: string; readonl
 export interface ChartIndicatorRequest { readonly moduleId: string; readonly settings?: AnalysisSettings }
 export interface ChartIndicatorRuntimeListener { onOutput(output: IndicatorOutput): void; onError?(error: unknown): void; onMalformed?(): void }
 export interface ChartIndicatorRuntime {
-  readonly candles: CandleSeriesEngine; readonly trades: TradesEngine; readonly orderBook: OrderBookEngine
+  readonly candles: CandlesEngine; readonly trades: TradesEngine; readonly orderBook: OrderBookEngine
   readonly indicators: readonly Indicator[]; readonly indicatorEngine: IndicatorEngine; readonly obiStream: OrderBookImbalanceStream
   subscribe(request: ChartIndicatorRequest, selection: ChartIndicatorSelection, listener: ChartIndicatorRuntimeListener): IndicatorSubscription
 }

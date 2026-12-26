@@ -1,6 +1,6 @@
 /** Shared multi-connector runtime: one connector set and one engine set per browser page for chart indicators and shared tools. */
-import type { CandleSeriesEngine, Connector } from '../../contracts/index.ts'
-import type { OrderBookEngine, TradesEngine } from '../../engine/index.ts'
+import type { Connector } from '../../contracts/index.ts'
+import type { CandlesEngine, OrderBookEngine, TradesEngine } from '../../engine/index.ts'
 import { createCandlesEngine, createOrderBookEngine, createTradesEngine } from '../../engine/index.ts'
 import { createBinanceUsdmConnector } from '../../connectors/binance/connector.ts'
 import { createHyperliquidConnector } from '../../connectors/hyperliquid/connector.ts'
@@ -15,7 +15,7 @@ export const DEFAULT_CONNECTORS: readonly Connector[] = [
 
 /** Shared Candle series, Trades and Order Book engines over one connector set; matching requests share one upstream per key. */
 export interface ConnectorEngineSet {
-  readonly candles: CandleSeriesEngine
+  readonly candles: CandlesEngine
   readonly trades: TradesEngine
   readonly orderBook: OrderBookEngine
 }
