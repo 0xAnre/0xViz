@@ -134,6 +134,9 @@ check(toolSource.includes('<Select value={value}') && !toolSource.includes('valu
 check(toolSource.includes('KPI_CLEAR_VALUE') && toolSource.includes('parseKpiSelectValue(next)') && toolSource.includes('Clear {label}') && (toolSource.match(/clearable \/>/g) ?? []).length === 4, 'KPI Card selection menus expose a reset entry backed by a non-empty sentinel mapped to the cleared empty selection')
 check(toolSource.includes('position="popper"') && toolSource.includes('[&>[data-position=popper]]:h-auto!') && toolSource.includes('max-h-[min(14rem,var(--radix-select-content-available-height))]'), 'KPI Card popover viewport is not pinned to the 24px trigger height so options and disabled reasons stay visible and scrollable')
 check(toolSource.includes('<KpiCard variant="plain"') && !toolSource.includes('text-[0.6rem]'), 'KPI Card renders a flat plain body and readable 12px status footer inside Container')
+const controlsRow = toolSource.match(/data-kpi-card-controls=""[^>]*className="([^"]*)"/)?.[1] ?? ''
+const triggerWidths = [...toolSource.matchAll(/className="w-\[([0-9.]+)rem\]"/g)].map((match) => Number(match[1]))
+check(controlsRow.includes('flex-wrap') && !controlsRow.includes('overflow-x-auto') && !toolSource.includes('scrollbar-width:none') && triggerWidths.length === 5 && triggerWidths.every((width) => width > 0 && width <= 6.5), 'KPI Card header control row wraps instead of clipping its five controls in a hidden-scrollbar overflow row')
 check(!toolSource.includes('Math.random') && !toolSource.includes('demo'), 'KPI Card Tool ships no synthetic product data')
 const modelSource = readFileSync(new URL('./kpiCardModel.ts', import.meta.url), 'utf8')
 check(!/\b(?:connectors|engine)\//.test(modelSource) && !toolSource.includes("from 'ccxt"), 'KPI Card model stays pure and free of CCXT')
