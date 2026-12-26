@@ -11,9 +11,11 @@ import { fixedRangeVolumeProfileTool } from '../drawings/fixed-range-volume-prof
 import { lineTool } from '../drawings/line/index.ts'
 import { rectangleTool } from '../drawings/rectangle/index.ts'
 import type { ChartAnalysisModules } from './chartHost.ts'
+import { CHART_LAYER_MODULES } from './layerRuntime.ts'
 
 /** Static registration table: analysis contracts register here without per-feature chart-host conditions. */
 export const CHART_ANALYSIS_MODULES: ChartAnalysisModules = {
   indicators: [cvdIndicator, emaIndicator, orderBookImbalanceIndicator, rollingVwapIndicator, rollingVwapDistanceIndicator, rsiIndicator, timeBasedVwap] as readonly Indicator[],
   drawingTools: [lineTool, rectangleTool, anchoredVwapTool, fixedRangeVolumeProfileTool] as readonly DrawingTool[],
+  layers: CHART_LAYER_MODULES,
 }

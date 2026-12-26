@@ -1,4 +1,4 @@
-import type { AnalysisPoint, AnalysisSeries, AnalysisSeriesDescriptor, Drawing, DrawingPoint, DrawingSelection, DrawingTool, Indicator, LayerAttachment, ModuleMetadata } from '../../contracts/index.ts'
+import type { AnalysisPoint, AnalysisSeries, AnalysisSeriesDescriptor, ChartPlacement, Drawing, DrawingPoint, DrawingSelection, DrawingTool, Indicator, LayerAttachment, ModuleIdentity, ModuleMetadata } from '../../contracts/index.ts'
 
 export interface ChartSelectionProgress { readonly connector: boolean; readonly instrument: boolean; readonly timeframe: boolean }
 export interface ChartMenuAvailability { readonly exchange: boolean; readonly symbol: boolean; readonly timeframe: boolean; readonly indicators: boolean; readonly tools: boolean }
@@ -7,11 +7,13 @@ export function chartMenuAvailability(progress: ChartSelectionProgress): ChartMe
   const dataReady = progress.connector && progress.instrument && progress.timeframe
   return { exchange: true, symbol: progress.connector, timeframe: progress.connector && progress.instrument, indicators: dataReady, tools: dataReady }
 }
-export interface ChartAnalysisModules { readonly indicators: readonly Indicator[]; readonly drawingTools: readonly DrawingTool[] }
+export interface ChartLayerModule { readonly identity: ModuleIdentity; readonly placement: ChartPlacement }
+export interface ChartAnalysisModules { readonly indicators: readonly Indicator[]; readonly drawingTools: readonly DrawingTool[]; readonly layers?: readonly ChartLayerModule[] }
 export interface AnalysisMenuOption { readonly id: string; readonly label: string; readonly disabled: boolean; readonly reason?: string }
 /** Registry metadata supplies labels; an item stays disabled without data selection or an installed implementation. */
-export function analysisMenuOptions(type: 'indicator' | 'drawing-tool', metadata: readonly ModuleMetadata[], modules: ChartAnalysisModules, dataReady: boolean): AnalysisMenuOption[] {
-  const implemented = new Set((type === 'indicator' ? modules.indicators : modules.drawingTools).map((module) => module.identity.id))
+export function analysisMenuOptions(type: 'indicator' | 'drawing-tool' | 'layer', metadata: readonly ModuleMetadata[], modules: ChartAnalysisModules, dataReady: boolean): AnalysisMenuOption[] {
+  const installed = type === 'indicator' ? modules.indicators : type === 'drawing-tool' ? modules.drawingTools : modules.layers ?? []
+  const implemented = new Set(installed.map((module) => module.identity.id))
   return metadata.filter((record) => record.type === type).map((record) => ({
     id: record.id, label: record.displayName, disabled: !dataReady || !implemented.has(record.id),
     reason: !dataReady ? 'Select Exchange, Symbol and Timeframe first.' : implemented.has(record.id) ? undefined : 'Implementation is not installed.',
@@ -20,7 +22,11 @@ export function analysisMenuOptions(type: 'indicator' | 'drawing-tool', metadata
 export function indicatorDefaultSettings(indicator: Indicator): Readonly<Record<string, string | number | boolean>> {
   return Object.fromEntries(indicator.parameters.map((parameter) => [parameter.key, parameter.defaultValue]))
 }
-export interface ChartLayerSeries { readonly attachment: LayerAttachment; readonly descriptors: readonly AnalysisSeriesDescriptor[]; readonly series: readonly AnalysisSeries[] }
+export type ChartMarkerPosition = 'aboveBar' | 'belowBar' | 'inBar' | 'atPriceTop' | 'atPriceMiddle' | 'atPriceBottom'
+export type ChartMarkerShape = 'circle' | 'square' | 'arrowUp' | 'arrowDown'
+/** Generic price-anchored marker declaration mapped onto the native series markers plugin. */
+export interface ChartMarker { readonly time: number; readonly price: number; readonly position: ChartMarkerPosition; readonly shape: ChartMarkerShape; readonly color: string; readonly size?: number }
+export interface ChartLayerSeries { readonly attachment: LayerAttachment; readonly descriptors: readonly AnalysisSeriesDescriptor[]; readonly series: readonly AnalysisSeries[]; readonly markers?: readonly ChartMarker[] }
 const paneOrder = (layer: ChartLayerSeries): number => layer.attachment.paneOrder ?? 1
 export function orderedPaneLayers(layers: readonly ChartLayerSeries[]): ChartLayerSeries[] {
   return layers.filter((layer) => layer.attachment.placement === 'pane').sort((a, b) => paneOrder(a) - paneOrder(b) || a.attachment.id.localeCompare(b.attachment.id))
