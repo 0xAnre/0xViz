@@ -1,5 +1,5 @@
-import type { Candle, CandleSeriesRequest, ConnectorMetadata, ModuleMetadata, Timeframe } from '../../contracts/index.ts'
-import { chartMenuAvailability } from '../chart/chartHost.ts'
+import type { Candle, CandleSeriesRequest, ConnectorMetadata, Indicator, ModuleMetadata, Timeframe } from '../../contracts/index.ts'
+import { chartMenuAvailability, indicatorDefaultSettings, type ChartLayerSeries } from '../chart/chartHost.ts'
 export const CANDLESTICK_CHART_ID = 'candlestick-chart'
 export const CHART_LABEL_OPACITY = 0.5
 export const INSTRUMENT_LABELS: Readonly<Record<string, string>> = { BTCUSDT: 'BTCUSDT USD-M perpetual' }
@@ -24,6 +24,16 @@ export const compatibleConnectors = (registry: MetadataRegistry): ConnectorMetad
 export const instrumentsFor = (connector: ConnectorMetadata | undefined): readonly string[] =>
   connector?.capabilities.find((capability) => capability.dataType === 'candles')?.instruments ?? []
 export const instrumentLabel = (instrument: string): string => INSTRUMENT_LABELS[instrument] ?? instrument
+/** Builds one indicator layer with parameter defaults, a unique id and the next pane order. */
+export function createIndicatorLayer(layers: readonly ChartLayerSeries[], indicator: Indicator): ChartLayerSeries {
+  const moduleId = indicator.identity.id, paneOrder = layers.reduce((max, layer) => layer.attachment.placement === 'pane' ? Math.max(max, layer.attachment.paneOrder ?? 0) : max, 0) + 1
+  let index = layers.filter((layer) => layer.attachment.moduleId === moduleId).length + 1
+  while (layers.some((layer) => layer.attachment.id === `${moduleId}-${index}`)) index += 1
+  return {
+    attachment: { id: `${moduleId}-${index}`, moduleId, placement: indicator.placement, settings: indicatorDefaultSettings(indicator), visible: true, ...(indicator.placement === 'pane' ? { paneOrder } : {}) },
+    descriptors: indicator.outputs, series: [],
+  }
+}
 /** Complete candle-series request, or undefined until all three menu choices are made. */
 export function selectionRequest(selection: ChartSelection): CandleSeriesRequest | undefined {
   if (!selection.connectorId || !selection.instrument || !selection.timeframe) return undefined
