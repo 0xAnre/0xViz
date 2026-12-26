@@ -8,6 +8,9 @@ export const LIQUIDATIONS_TABLE_METADATA: ToolMetadata = {
   id: LIQUIDATIONS_TABLE_ID, displayName: LIQUIDATIONS_TABLE_NAME, type: 'tool', version: LIQUIDATIONS_TABLE_VERSION, author: LIQUIDATIONS_TABLE_AUTHOR, capabilities: LIQUIDATIONS_TABLE_SUPPORTED_DATA,
 }
 export const LIQUIDATIONS_TABLE_VALUE = 'latest-liquidations', LIQUIDATIONS_TABLE_VALUE_LABEL = 'Latest Liquidations', LIQUIDATIONS_TABLE_ROW_CAP = 100, LIQUIDATIONS_TABLE_FLUSH_MS = 100
+/** Connector IDs wired into the Liquidations Table runtime engine for the first release; metadata-only Liquidations connectors stay disabled. */
+const LIQUIDATIONS_TABLE_RUNTIME_CONNECTOR_IDS: readonly string[] = ['binance-usdm']
+const liquidationsTableRuntimeSupports = (connectorId: string): boolean => LIQUIDATIONS_TABLE_RUNTIME_CONNECTOR_IDS.includes(connectorId)
 const INSTRUMENT_LABELS: Readonly<Record<string, string>> = { BTCUSDT: 'BTCUSDT USD-M perpetual' }
 const DATA_TYPE_LABELS: Readonly<Record<string, string>> = { trades: 'Trades', candles: 'Candles', liquidations: 'Liquidations' }
 const instrumentLabel = (instrument: string): string => INSTRUMENT_LABELS[instrument] ?? instrument
@@ -30,7 +33,7 @@ export function applyLiquidationsTableSelection(current: LiquidationsTableSelect
 }
 export interface LiquidationsTableRequest { connectorId: string; dataType: 'liquidations'; instrument: string }
 export function liquidationsTableSelectionRequest(selection: LiquidationsTableSelection): LiquidationsTableRequest | undefined {
-  return selection.connectorId && selection.instrument && selection.dataType === 'liquidations' && selection.value === LIQUIDATIONS_TABLE_VALUE ? { connectorId: selection.connectorId, dataType: 'liquidations', instrument: selection.instrument } : undefined
+  return liquidationsTableRuntimeSupports(selection.connectorId) && selection.instrument && selection.dataType === 'liquidations' && selection.value === LIQUIDATIONS_TABLE_VALUE ? { connectorId: selection.connectorId, dataType: 'liquidations', instrument: selection.instrument } : undefined
 }
 export const liquidationsTableRequestKey = (request: LiquidationsTableRequest | undefined): string => (request ? JSON.stringify([request.connectorId, request.dataType, request.instrument]) : '')
 export interface LiquidationsTableOption { readonly value: string; readonly label: string; readonly disabled: boolean; readonly reason?: string }
@@ -45,7 +48,12 @@ const connectorCapabilities = (connector: ConnectorMetadata): readonly Connector
 const connectorSupports = (connector: ConnectorMetadata, capability: ConnectorCapability): boolean => connectorCapabilities(connector).some((available) => available.dataType === capability.dataType && capability.instruments.some((instrument) => available.instruments.includes(instrument)))
 export function liquidationsTableConnectorOptions(registry: ModuleRegistry): LiquidationsTableOption[] {
   const toolRegistered = registry.list('tool').some((record) => record.id === LIQUIDATIONS_TABLE_ID)
-  return connectorRecords(registry).map((record) => { const compatibility = registry.checkCompatibility(LIQUIDATIONS_TABLE_ID, record.id), compatible = compatibility.compatible || (toolRegistered && connectorSupports(record, LIQUIDATIONS_TABLE_CAPABILITY)); return { value: record.id, label: record.displayName, disabled: !compatible, reason: compatible ? undefined : compatibility.reason } })
+  return connectorRecords(registry).map((record) => {
+    const compatibility = registry.checkCompatibility(LIQUIDATIONS_TABLE_ID, record.id), supported = toolRegistered && connectorSupports(record, LIQUIDATIONS_TABLE_CAPABILITY)
+    if (!compatibility.compatible && !supported) return { value: record.id, label: record.displayName, disabled: true, reason: compatibility.reason }
+    if (!liquidationsTableRuntimeSupports(record.id)) return { value: record.id, label: record.displayName, disabled: true, reason: `Liquidations Table only supports Binance USD-M in the first release; ${record.displayName} Liquidations is deferred.` }
+    return { value: record.id, label: record.displayName, disabled: false }
+  })
 }
 export function liquidationsTableInstrumentOptions(registry: ModuleRegistry, connectorId: string): LiquidationsTableOption[] {
   const connector = connectorRecord(registry, connectorId); if (!connector) return []
