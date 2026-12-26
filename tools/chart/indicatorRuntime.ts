@@ -2,7 +2,7 @@
 import type { AnalysisSettings, CandleSeriesEngine, Connector, Indicator, IndicatorOutput, Timeframe } from '../../contracts/index.ts'
 import type { IndicatorEngine, IndicatorInputBinding, IndicatorSubscription, OrderBookEngine, TradesEngine } from '../../engine/index.ts'
 import { createCandlesEngine, createIndicatorEngine, createOrderBookEngine, createTradesEngine } from '../../engine/index.ts'
-import { createBinanceUsdmConnector } from '../../connectors/binance/connector.ts'
+import { connectorEngines, DEFAULT_CONNECTORS, type ConnectorEngineSet } from './connectorRuntime.ts'
 import { cvdIndicator } from '../../indicators/cvd/cvd.ts'
 import { emaIndicator } from '../../indicators/ema/ema.ts'
 import { createOrderBookImbalanceStream, ORDER_BOOK_IMBALANCE_IDENTITY, orderBookImbalanceIndicator, type OrderBookImbalanceStream } from '../../indicators/order-book-imbalance/orderBookImbalance.ts'
@@ -33,7 +33,7 @@ export interface ChartIndicatorRuntime {
   readonly indicators: readonly Indicator[]; readonly indicatorEngine: IndicatorEngine; readonly obiStream: OrderBookImbalanceStream
   subscribe(request: ChartIndicatorRequest, selection: ChartIndicatorSelection, listener: ChartIndicatorRuntimeListener): IndicatorSubscription
 }
-export interface ChartIndicatorRuntimeOptions { readonly indicators?: readonly Indicator[] }
+export interface ChartIndicatorRuntimeOptions { readonly indicators?: readonly Indicator[]; readonly engines?: Partial<ConnectorEngineSet> }
 
 /** Validates series keys, finite sorted points and every declared output before chart delivery. */
 export function isValidIndicatorOutput(indicator: Indicator, output: IndicatorOutput): boolean {
@@ -79,7 +79,7 @@ function indicatorBindings(indicator: Indicator, selection: ChartIndicatorSelect
 
 /** Creates a runtime over injected Connectors; matching requests share calculations and upstream subscriptions. */
 export function createChartIndicatorRuntime(connectors: readonly Connector[], options: ChartIndicatorRuntimeOptions = {}): ChartIndicatorRuntime {
-  const candles = createCandlesEngine(connectors), trades = createTradesEngine(connectors), orderBook = createOrderBookEngine(connectors)
+  const candles = options.engines?.candles ?? createCandlesEngine(connectors), trades = options.engines?.trades ?? createTradesEngine(connectors), orderBook = options.engines?.orderBook ?? createOrderBookEngine(connectors)
   const indicators = options.indicators ?? CHART_ENGINE_INDICATORS
   const registry = new Map<string, Indicator>([...CHART_INDICATOR_REGISTRY.values(), ...indicators].map((indicator) => [indicator.identity.id, indicator]))
   const indicatorEngine = createIndicatorEngine(indicators, { candles, trades })
@@ -106,5 +106,5 @@ export function createChartIndicatorRuntime(connectors: readonly Connector[], op
   return { candles, trades, orderBook, indicators, indicatorEngine, obiStream, subscribe }
 }
 
-/** One shared runtime per browser page; the lazy-CCXT Binance connector opens no exchange connection until subscribed. */
-export const chartIndicatorRuntime = createChartIndicatorRuntime([createBinanceUsdmConnector()])
+/** One shared runtime per browser page over Binance USD-M, Hyperliquid and Lighter; the lazy-CCXT connectors open no exchange connection until subscribed. */
+export const chartIndicatorRuntime = createChartIndicatorRuntime(DEFAULT_CONNECTORS, { engines: connectorEngines })

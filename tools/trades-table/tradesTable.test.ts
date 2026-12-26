@@ -1,4 +1,5 @@
 /** Deterministic Trades Table checks: bounded rows, formatting, selection, throttled delivery, states, sharing and policy. */
+// @ts-ignore project test harness lacks @types/node declarations
 import { readFileSync } from 'node:fs'
 import type { Connector, ConnectorMetadata, Trade, TradesListener } from '../../contracts/index.ts'
 import { MODULE_METADATA, moduleRegistry } from '../../app/modules.ts'
@@ -38,10 +39,12 @@ same(tradesTableConnectorOptions(moduleRegistry).map((option) => [option.value, 
 ], 'registry lists Binance USD-M, Hyperliquid and Lighter as compatible Trades Connectors and keeps extended-only Connectors disabled')
 check(tradesTableConnectorOptions(moduleRegistry).filter((option) => option.disabled).every((option) => option.reason?.includes('declares no available data') === true), 'disabled Connectors carry the registry compatibility reason')
 same(tradesTableInstrumentOptions(moduleRegistry, 'binance-usdm'), [{ value: 'BTCUSDT', label: 'BTCUSDT USD-M perpetual', disabled: false }], 'Binance USD-M lists BTCUSDT USD-M perpetual')
-same(tradesTableInstrumentOptions(moduleRegistry, 'hyperliquid'), [{ value: 'BTCUSDT', label: 'BTCUSDT USD-M perpetual', disabled: false }], 'Hyperliquid lists BTCUSDT USD-M perpetual for its base Trades capability')
+same(tradesTableInstrumentOptions(moduleRegistry, 'hyperliquid'), [{ value: 'BTCUSDT', label: 'BTCUSDT USDC perpetual', disabled: false }], 'Hyperliquid lists BTCUSDT USDC perpetual for its base Trades capability')
+same(tradesTableInstrumentOptions(moduleRegistry, 'lighter'), [{ value: 'BTCUSDT', label: 'BTCUSDT USDC perpetual', disabled: false }], 'Lighter lists BTCUSDT USDC perpetual for its base Trades capability')
 const dataTypes = tradesTableDataTypeOptions(moduleRegistry, 'binance-usdm', 'BTCUSDT')
 same(dataTypes.map((o) => [o.value, o.label, o.disabled]), [['trades', 'Trades', false], ['candles', 'Candles', true]], 'Trades is enabled and Candles is unavailable')
 check(dataTypes[1].reason?.includes('Trades Table does not support Candles') ?? false, 'unsupported Data type carries its reason')
+same(tradesTableDataTypeOptions(moduleRegistry, 'lighter', 'BTCUSDT').map((o) => [o.value, o.label, o.disabled]), [['trades', 'Trades', false]], 'Lighter offers only its supplied Trades data type')
 same(tradesTableValueOptions(tradesTableMenuAvailability(withType)), [{ value: TRADES_TABLE_VALUE, label: TRADES_TABLE_VALUE_LABEL, disabled: false }], 'Latest 100 Trades is available after data selection')
 check(tradesTableValueOptions(tradesTableMenuAvailability(withInstrument))[0].disabled && tradesTableValueOptions(tradesTableMenuAvailability(withInstrument))[0].reason === TRADES_TABLE_MENU_REASONS.value, 'Value is unavailable with its reason before Data type selection')
 const ethCandles: ConnectorMetadata = { id: 'eth-candles', displayName: 'ETH Candles', type: 'connector', version: '1.0.0', author: 'test', capabilities: [{ dataType: 'candles', instruments: ['ETHUSDT'] }] }
@@ -86,7 +89,7 @@ eq(states.length, 3, 'repeated error before a trade is coalesced')
 delivery.push(trade(155)); advance(100)
 same([states[3].status, states[3].message, states[3].rows[0].tradeId], ['live', undefined, '155'], 'a reconnected trade clears the error and returns to live')
 delivery.error(new Error('down again')); delivery.dispose(); delivery.push(trade(156)); delivery.error(new Error('ignored')); advance(200)
-check(states.length === 5 && states[4].status === 'error', 'later error stays reportable and disposed delivery ignores later trades and errors')
+same([states.length, states[4].status], [5, 'error'], 'later error stays reportable and disposed delivery ignores later trades and errors')
 
 const upstreamListeners: TradesListener[] = []
 let subscribeCalls = 0, activeUpstreams = 0
@@ -113,7 +116,7 @@ check(kpiReceived.length === 1 && tableReceived.length === 1 && kpiReceived[0] =
 tableSub.unsubscribe()
 eq(activeUpstreams, 1, 'closing Trades Table leaves the KPI Card upstream live')
 upstreamListeners[0].onTrade(trade(2))
-check(kpiReceived.length === 2 && tableReceived.length === 1, 'remaining Tool keeps receiving trades after the other closes')
+same([kpiReceived.length, tableReceived.length], [2, 1], 'remaining Tool keeps receiving trades after the other closes')
 kpiSub.unsubscribe()
 eq(activeUpstreams, 0, 'closing the last consumer closes the upstream subscription')
 upstreamListeners[0].onTrade(trade(3))
@@ -124,7 +127,7 @@ same([subscribeCalls, activeUpstreams], [2, 1], 'a new upstream starts after the
 upstreamListeners[1].onTrade(trade(4)); kpiSub2.unsubscribe()
 eq(activeUpstreams, 1, 'closing KPI Card leaves Trades Table live')
 upstreamListeners[1].onTrade(trade(5))
-check(tableReceived.length === 3 && tableReceived[2].tradeId === '5', 'Trades Table keeps receiving trades after the KPI Card closes')
+same([tableReceived.length, tableReceived[2].tradeId], [3, '5'], 'Trades Table keeps receiving trades after the KPI Card closes')
 tableSub2.unsubscribe(); eq(activeUpstreams, 0, 'closing the last Trades Table closes the upstream')
 
 const read = (path: string): string => readFileSync(new URL(path, import.meta.url), 'utf8')
@@ -137,7 +140,7 @@ check(!/(?:from|import\()\s*['"]ccxt/i.test(toolSource) && !/new WebSocket|Event
 check(!toolSource.includes('createTradesEngine(') && !toolSource.includes('createBinanceUsdmConnector('), 'Trades Table Tool creates no second engine or connector')
 check(toolSource.includes("import { tradesEngine } from '../kpi-card/KpiCardTool.tsx'") && toolSource.includes('subscribeTrades'), 'Trades Table Tool reuses the shared KPI Card module-level Trades engine')
 check(!toolSource.includes('Math.random') && !toolSource.includes('demo'), 'Trades Table Tool ships no synthetic product data')
-check(kpiToolSource.includes('export const tradesEngine = createTradesEngine([createBinanceUsdmConnector()])') && (kpiToolSource.match(/createTradesEngine\(/g) ?? []).length === 1, 'KPI Card Tool exports its single module-level Trades engine')
+check(kpiToolSource.includes("import { connectorEngines } from '../chart/connectorRuntime.ts'") && kpiToolSource.includes('export const tradesEngine = connectorEngines.trades') && !kpiToolSource.includes('createTradesEngine(') && !kpiToolSource.includes('createBinanceUsdmConnector('), 'KPI Card Tool exports the shared multi-connector Trades engine without creating a second engine')
 check(containerSource.includes('import { TradesTableTool }') && containerSource.includes('HOSTED_TOOLS: readonly Tool[] = [TradesTableTool'), 'Container hosts Trades Table first so Canvas defaults to it')
 check(modulesSource.includes("id: 'trades-table'") && !modulesSource.includes('TradesTableTool'), 'static registry metadata loads no Trades Table implementation')
 check(tableSource.includes('data-trades-table=""') && tableSource.includes('data-trades-row=""') && ['Time', 'Price', 'Quantity', 'Side'].every((heading) => tableSource.includes(`>${heading}</th>`)), 'Trades Table component renders bounded rows with Time, Price, Quantity and Side columns')
