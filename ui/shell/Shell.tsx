@@ -6,7 +6,7 @@ import { moduleRegistry } from '@/app/modules'
 import { Canvas } from '@/canvas/Canvas'
 import { HOSTED_TOOLS } from '@/container/Container'
 import { applyWidgetRuntimePatch, type WidgetRuntimeIdentity, type WidgetRuntimePatch } from '@/container/widgetRuntime'
-import { AppearanceControls, appearanceController, useAppearanceState, type AppearanceChoice } from '@/ui/appearance'
+import { appearanceController, useAppearanceState, type AppearanceChoice } from '@/ui/appearance'
 import { CompatibilityWarning } from '@/ui/compatibility'
 import { SharingPanel } from '@/ui/sharing'
 import { Button } from '@/ui/primitives/button'
@@ -23,9 +23,9 @@ import { validateWidgetRequirements } from '@/workspace/validation/preset'
 import type { CompatibilityReport } from '@/workspace/validation/validator'
 import { addOverlayWidget, addWidgetPlacement, copyOverlayWorkspace, emptyOverlay, mergeWorkspaceOverlay, removeOverlayWorkspace, setOverlaySettings, type WorkspaceOverlay } from './overlay.ts'
 
-const PANELS = [['library', 'Widget Library'], ['appearance', 'Appearance'], ['sharing', 'Share'], ['compatibility', 'Compatibility']] as const
+const PANELS = [['library', 'Widget Library'], ['sharing', 'Share'], ['compatibility', 'Compatibility']] as const
 export type ShellPanel = (typeof PANELS)[number][0]
-const PANEL_TITLES: Record<ShellPanel, string> = { library: 'Widget Library', appearance: 'Appearance', sharing: 'Share', compatibility: 'Compatibility' }
+const PANEL_TITLES: Record<ShellPanel, string> = { library: 'Widget Library', sharing: 'Share', compatibility: 'Compatibility' }
 export const SHELL_PANELS = PANELS.map(([id, label]) => ({ id, label })) as readonly { readonly id: ShellPanel; readonly label: string }[]
 const TOOL_CHOICES: readonly AppearanceChoice[] = HOSTED_TOOLS.map((tool) => ({ id: tool.identity.id, label: tool.identity.displayName }))
 const widgetSignature = (widget: WidgetConfig): string => JSON.stringify([
@@ -229,7 +229,6 @@ export function ShellPanels() {
       </header>
       <div className="min-h-0 flex-1 overflow-auto p-3">
         {shell.panel === 'library' && <WidgetLibrary embedded key={shell.saveSource?.widget.containerId ?? 'blank'} saveSource={shell.saveSource} onAddPreset={shell.addPreset} />}
-        {shell.panel === 'appearance' && <AppearanceControls tools={shell.toolChoices} widgets={shell.widgetChoices} controller={appearanceController} />}
         {shell.panel === 'sharing' && <SharingSection />}
         {shell.panel === 'compatibility' && <CompatibilitySection />}
       </div>

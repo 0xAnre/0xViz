@@ -2,6 +2,7 @@ import { XIcon } from 'lucide-react'
 import { useState } from 'react'
 import { LINE_WIDTHS, THEMES, type AppearanceOverrides, type LineWidth, type ThemeId } from '../../workspace/appearance/index.ts'
 import { Button } from '@/ui/primitives/button'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/ui/primitives/dialog'
 import { FieldLegend, FieldSet } from '@/ui/primitives/field'
 import { HeaderSelect } from '@/ui/primitives/header-select'
 import { Input } from '@/ui/primitives/input'
@@ -12,6 +13,7 @@ import { appearanceController, useAppearanceState, type AppearanceController } f
 /** Option for a Tool or Widget target of a scoped appearance override. */
 export interface AppearanceChoice { readonly id: string; readonly label: string }
 export interface AppearanceControlsProps { readonly tools?: readonly AppearanceChoice[]; readonly widgets?: readonly AppearanceChoice[]; readonly controller?: AppearanceController }
+export interface AppearanceDialogProps extends AppearanceControlsProps { readonly open: boolean; readonly onOpenChange: (open: boolean) => void; readonly returnFocusId?: string }
 
 const COLOR_FIELDS = [['candleUpColor', 'Candle up'], ['candleDownColor', 'Candle down'], ['indicatorColor', 'Indicator']] as const
 const PALETTE = ['#ffffff', '#d4d4d4', '#808080', '#000000', '#f7525f', '#ff8a3d', '#ffc53d', '#4cd07d', '#2bb6a3', '#29b5e8', '#3b82f6', '#8b5cf6', '#a855f7', '#ec4899'] as const
@@ -101,5 +103,29 @@ export function AppearanceControls({ tools = [], widgets = [], controller = appe
         </FieldSet>
       </section>
     </TooltipProvider>
+  )
+}
+
+/** 0xDeck-style centered appearance dialog: viewport-bounded panel with a scrolling body. */
+export function AppearanceDialog({ open, onOpenChange, tools, widgets, controller, returnFocusId }: AppearanceDialogProps) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        data-appearance-dialog=""
+        className="flex max-h-[calc(100dvh-2rem)] flex-col gap-3 overflow-hidden sm:max-w-lg"
+        onCloseAutoFocus={(event) => {
+          event.preventDefault()
+          if (returnFocusId) document.getElementById(returnFocusId)?.focus()
+        }}
+      >
+        <DialogHeader className="shrink-0 pr-8">
+          <DialogTitle>Appearance</DialogTitle>
+          <DialogDescription>Theme and Global, Tool and Widget overrides for the active workspace.</DialogDescription>
+        </DialogHeader>
+        <div data-appearance-dialog-body="" className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain pr-1">
+          {open ? <AppearanceControls tools={tools} widgets={widgets} controller={controller} /> : null}
+        </div>
+      </DialogContent>
+    </Dialog>
   )
 }
