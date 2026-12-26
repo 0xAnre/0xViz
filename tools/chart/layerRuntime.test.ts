@@ -24,6 +24,7 @@ import {
   liquidationSourceOptions, priceLevelsSourceOptions, quietExchange, timeframeIntervalMs, type ChartLayerSessionSnapshot,
 } from './layerRuntime.ts'
 import { AGGREGATED_LIQUIDATIONS_ID, LIQUIDATION_DESCRIPTORS, LIQUIDATION_EVENT_MARKS_ID } from '../layers/liquidations/layers.ts'
+import { DEFAULT_LIQUIDATION_EVENT_MARKS_SETTINGS } from '../layers/liquidations/eventMarks.ts'
 import { LIQUIDATION_LEVELS_ID, STOP_LOSS_LEVELS_ID, TAKE_PROFIT_LEVELS_ID } from '../layers/price-levels/layers.ts'
 import { POSITION_MARKERS_ID, POSITION_MARKERS_NAME } from '../layers/position-markers/layers.ts'
 
@@ -129,7 +130,7 @@ same(aggregatedAttachment, {
   descriptors: LIQUIDATION_DESCRIPTORS, series: [{ key: 'long', points: [] }, { key: 'short', points: [] }],
 }, 'aggregated liquidation layer attaches as a separate pane with long/short histogram descriptors')
 const eventAttachment = createChartLayerAttachment([aggregatedAttachment], LIQUIDATION_EVENT_MARKS_ID)!
-same(eventAttachment, { attachment: { id: LIQUIDATION_EVENT_MARKS_ID, moduleId: LIQUIDATION_EVENT_MARKS_ID, placement: 'overlay', settings: {}, visible: true }, descriptors: [], series: [], markers: [] }, 'event marks layer attaches as an overlay marker layer')
+same(eventAttachment, { attachment: { id: LIQUIDATION_EVENT_MARKS_ID, moduleId: LIQUIDATION_EVENT_MARKS_ID, placement: 'overlay', settings: DEFAULT_LIQUIDATION_EVENT_MARKS_SETTINGS, visible: true }, descriptors: [], series: [], markers: [] }, 'event marks layer attaches as an overlay marker layer carrying the 0xDeck default settings')
 const levelAttachment = createChartLayerAttachment([aggregatedAttachment, eventAttachment], LIQUIDATION_LEVELS_ID)!
 same(levelAttachment, { attachment: { id: LIQUIDATION_LEVELS_ID, moduleId: LIQUIDATION_LEVELS_ID, placement: 'overlay', settings: {}, visible: true }, descriptors: [], series: [] }, 'price level layer attaches as an overlay series layer')
 const positionAttachment = createChartLayerAttachment([aggregatedAttachment], POSITION_MARKERS_ID)!
@@ -222,20 +223,20 @@ check(layerColors.paneSeparator === themedColors.paneSeparator && layerColors.pa
   eq(fx.hyperliquid.activeFills(), 1, 'selecting a tracked wallet opens one Hyperliquid Account Fills stream')
   same([fx.hyperliquid.fillRecords[0].instrument, fx.hyperliquid.fillRecords[0].address], [ACCOUNT_FILLS_INSTRUMENT, ADDRESS], 'Account Fills subscription targets BTC and the selected public address')
   same([walletSelected.wallet, walletSelected.statuses[POSITION_MARKERS_ID].status, walletSelected.statuses[POSITION_MARKERS_ID].source], [{ venue: 'hyperliquid', address: ADDRESS }, 'loading', `hyperliquid · accountFills · BTC · ${ADDRESS}`], 'wallet selection updates the position marker source and status')
-  const firstEvents = [liq(10_000, 'long', 42_100, 1000), liq(20_000, 'short', 42_300, 400), liq(2 * MIN + 30_000, 'short', 42_200, 200)]
+  const firstEvents = [liq(10_000, 'long', 42_100, 1_000_000), liq(20_000, 'short', 42_300, 100_000), liq(2 * MIN + 30_000, 'short', 42_200, 10_000_000)]
   for (const event of firstEvents) fx.binance.emitLiquidation(event)
   const liveLiq = session.snapshot()
   same(liveLiq.statuses[AGGREGATED_LIQUIDATIONS_ID].status, 'live', 'liquidation events turn the aggregated layer live')
   same(liveLiq.statuses[AGGREGATED_LIQUIDATIONS_ID].detail, 'events 3 · points 3 · skipped 0', 'aggregated status reports event and point counts')
   same(liveLiq.frames[AGGREGATED_LIQUIDATIONS_ID].descriptors, LIQUIDATION_DESCRIPTORS, 'aggregated frame carries long/short histogram descriptors')
   same(liveLiq.frames[AGGREGATED_LIQUIDATIONS_ID].series, [
-    { key: 'long', points: [{ time: T0, value: -1000 }] }, { key: 'short', points: [{ time: T0, value: 400 }, { time: T0 + 2 * MIN, value: 200 }] },
+    { key: 'long', points: [{ time: T0, value: -1_000_000 }] }, { key: 'short', points: [{ time: T0, value: 100_000 }, { time: T0 + 2 * MIN, value: 10_000_000 }] },
   ], 'histogram series are long negative below zero and short positive above zero')
   same(liveLiq.frames[LIQUIDATION_EVENT_MARKS_ID].markers, [
-    { time: T0, price: 42_100, position: 'atPriceMiddle', shape: 'arrowDown', color: THEME.long, size: 1 },
+    { time: T0, price: 42_100, position: 'atPriceMiddle', shape: 'arrowDown', color: THEME.long, size: 2.5 },
     { time: T0, price: 42_300, position: 'atPriceMiddle', shape: 'arrowUp', color: THEME.short, size: 1 },
-    { time: T0 + 2 * MIN, price: 42_200, position: 'atPriceMiddle', shape: 'arrowUp', color: THEME.short, size: 1 },
-  ], 'event marks map to candle open times with semantic side shapes and colors')
+    { time: T0 + 2 * MIN, price: 42_200, position: 'atPriceMiddle', shape: 'arrowUp', color: THEME.short, size: 4 },
+  ], 'event marks map to candle open times with semantic side shapes/colors and the bounded notional-derived size')
   same(liveLiq.statuses[LIQUIDATION_EVENT_MARKS_ID].detail, 'events 3 · markers 3 · skipped 0', 'event marks status reports matched markers')
   fx.binance.emitLiquidation({ ...liq(3 * MIN, 'long', 42_050, 50), notional: 0 })
   const malformedLiq = session.snapshot()
@@ -324,6 +325,20 @@ check(layerColors.paneSeparator === themedColors.paneSeparator && layerColors.pa
   same([fx.marketlens.activePriceLevels(), session.snapshot().statuses[LIQUIDATION_LEVELS_ID].status], [3, 'loading'], 'restoring the MarketLens source reopens all three profile streams')
   session.dispose(); session.dispose(); unsubscribe()
   same([fx.binance.activeLiquidations(), fx.marketlens.activePriceLevels(), fx.hyperliquid.activeFills(), fx.lighter.activeLiquidations(), fx.lighter.activeFills()], [0, 0, 0, 0, 0], 'disposing the last session releases every shared upstream subscription')
+}
+
+// Event marks settings: saved 0xDeck filters and side toggles flow from the session into the live marker pipeline.
+{
+  const fx = fixtureRuntime(null), session = fx.runtime.createSession({ colors: THEME, candles, eventMarksSettings: { showShort: false } })
+  session.sync({ activeLayerIds: [LIQUIDATION_EVENT_MARKS_ID], selectionReady: true, intervalMs: MIN })
+  for (const event of [liq(10_000, 'long', 42_100, 1_000_000), liq(20_000, 'short', 42_300, 5_000_000), liq(30_000, 'long', 42_200, 100_000)]) fx.binance.emitLiquidation(event)
+  const filtered = session.snapshot()
+  same([filtered.frames[LIQUIDATION_EVENT_MARKS_ID].markers, filtered.statuses[LIQUIDATION_EVENT_MARKS_ID].detail], [[
+    { time: T0, price: 42_100, position: 'atPriceMiddle', shape: 'arrowDown', color: THEME.long, size: 2.5 },
+    { time: T0, price: 42_200, position: 'atPriceMiddle', shape: 'arrowDown', color: THEME.long, size: 1 },
+  ], 'events 3 · markers 2 · skipped 0'], 'saved event marks settings filter live markers by side and notional threshold without counting them as skipped')
+  session.dispose()
+  eq(fx.binance.activeLiquidations(), 0, 'disposing a settings-filtered session releases the liquidations stream')
 }
 
 // Shared engine subscriptions, late consumers, wallet sync across sessions and last-consumer release.
