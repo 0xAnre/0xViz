@@ -12,31 +12,29 @@ export function ChartControlProvider({ children }: { readonly children: ReactNod
   return <TooltipProvider delayDuration={0}>{children}</TooltipProvider>
 }
 export interface ChartMenuOption { readonly id: string; readonly label: string; readonly disabled?: boolean; readonly reason?: string; readonly group?: string }
-export interface ChartMenuProps { readonly name: string; readonly label: string; readonly value: string; readonly placeholder?: string; readonly options: readonly ChartMenuOption[]; readonly disabled?: boolean; readonly disabledReason?: string; readonly className?: string; readonly compactLabel?: string; readonly icon?: ReactNode; readonly onChange: (id: string) => void }
+export interface ChartMenuProps { readonly name: string; readonly label: string; readonly value: string; readonly placeholder?: string; readonly options: readonly ChartMenuOption[]; readonly disabled?: boolean; readonly disabledReason?: string; readonly className?: string; readonly contentClassName?: string; readonly onChange: (id: string) => void }
 const MENU_TRIGGER_CLASS = `${HEADER_CONTROL_TRIGGER_CLASS} flex cursor-pointer items-center justify-between gap-1 whitespace-nowrap px-1.5 font-normal outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 disabled:cursor-not-allowed disabled:opacity-50`
-/** Icon menus collapse to 24px triggers inside narrow chart cards and widen to the 0xDeck label row when the card is expanded. */
-const ICON_TRIGGER_CLASS = 'w-6 justify-center px-0 @min-[31.5rem]:justify-between @min-[31.5rem]:px-1.5'
-/** Generic compact 24px chart Header menu built on the F0 dropdown/tooltip primitives: visible from blank charts, disabled until data/features exist. */
-export function ChartMenu({ name, label, value, placeholder, options, disabled, disabledReason, className, compactLabel, icon, onChange }: ChartMenuProps) {
+/** Default F0 HeaderSelect dropdown sizing (0xDeck `HeaderSelect`): 10rem minimum width and a 12rem maximum height. */
+const MENU_CONTENT_CLASS = 'z-[200] max-h-48 min-w-[10rem] overflow-y-auto'
+/** Generic 0xDeck chart Header menu built on the F0 dropdown/tooltip primitives: fixed-width trigger with full label + chevron at every chart width, visible from blank charts, disabled until data/features exist. */
+export function ChartMenu({ name, label, value, placeholder, options, disabled, disabledReason, className, contentClassName, onChange }: ChartMenuProps) {
   const selected = options.find((option) => option.id === value)
   const fullText = selected?.label ?? placeholder ?? label
-  const text = compactLabel ?? fullText
   const hint = disabled ? (disabledReason ?? `${label} is unavailable.`) : fullText
   return (
     <DropdownMenu>
       <Tooltip>
         <TooltipTrigger asChild>
           <DropdownMenuTrigger asChild>
-            <button type="button" data-chart-menu={name} aria-label={label} title={hint} disabled={disabled} className={cn(MENU_TRIGGER_CLASS, icon && ICON_TRIGGER_CLASS, className)} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}>
-              {icon && <span aria-hidden="true" className="flex shrink-0 items-center @min-[31.5rem]:hidden">{icon}</span>}
-              <span className={cn('min-w-0 truncate', icon && 'hidden @min-[31.5rem]:inline')}>{text}</span>
-              <ChevronDownIcon aria-hidden="true" className={cn('size-3.5 shrink-0 text-muted-foreground', icon && 'hidden @min-[31.5rem]:block')} />
+            <button type="button" data-chart-menu={name} aria-label={label} title={hint} disabled={disabled} className={cn(MENU_TRIGGER_CLASS, className)} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}>
+              <span className="min-w-0 truncate">{fullText}</span>
+              <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
             </button>
           </DropdownMenuTrigger>
         </TooltipTrigger>
         <TooltipContent>{hint}</TooltipContent>
       </Tooltip>
-      <DropdownMenuContent align="start" side="bottom" sideOffset={4} className="z-[200] max-h-64 min-w-44 overflow-y-auto">
+      <DropdownMenuContent align="start" side="bottom" sideOffset={4} className={cn(MENU_CONTENT_CLASS, contentClassName)}>
         <DropdownMenuItem disabled={value === ''} title={placeholder ?? label} onSelect={() => onChange('')}>
           <span className="truncate text-muted-foreground">{placeholder ?? label}</span>
         </DropdownMenuItem>
