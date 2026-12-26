@@ -20,7 +20,7 @@ import {
 import { attachChartDrawingRuntime, DRAWING_STATUS_LABELS, type ChartDrawingRuntime } from '../chart/drawingRuntime.ts'
 import { drawingSettingControls } from '../drawings/settings.ts'
 import {
-  CANDLESTICK_CHART_ID, EMPTY_SELECTION, applySelection, chartColors, compatibleConnectors, createIndicatorLayer, instrumentLabel, instrumentsFor,
+  CANDLESTICK_CHART_ID, CANDLESTICK_CHART_SUPPORTED_DATA, EMPTY_SELECTION, applySelection, chartColors, chartConnectorOptions, chartInstrumentOptions, createIndicatorLayer,
   menuAvailability, selectionRequest, toChartCandles, type ChartAppearanceOverrides, type ChartColors, type ChartSelection, type SelectionField,
 } from './chartModel.ts'
 import { useResolvedAppearance } from '../../ui/appearance/appearanceController.ts'
@@ -28,7 +28,7 @@ import { useResolvedAppearance } from '../../ui/appearance/appearanceController.
 type LightweightChartsModule = typeof import('lightweight-charts')
 type ChartStatus = 'empty' | 'loading' | 'live' | 'error'
 
-/** One shared candle-series engine from the chart indicator runtime, backed by the lazy-CCXT Binance connector. */
+/** One shared multi-connector candle-series engine from the chart indicator runtime, backed by the lazy-CCXT Binance and Hyperliquid connectors. */
 const candlesEngine = chartIndicatorRuntime.candles
 
 const TRADINGVIEW_URL = 'https://www.tradingview.com/'
@@ -62,8 +62,8 @@ export function CandlestickChartHeader({ instanceId }: ToolViewProps) {
   const [selection, update] = useChartSelection(instanceId)
   const analysis = useChartAnalysis(instanceId)
   const enabled = menuAvailability(selection)
-  const connectors = compatibleConnectors(moduleRegistry)
-  const instruments = instrumentsFor(connectors.find((record) => record.id === selection.connectorId))
+  const connectors = chartConnectorOptions(moduleRegistry)
+  const instruments = chartInstrumentOptions(moduleRegistry, selection.connectorId)
   const metadata = moduleRegistry.list()
   const indicatorOptions = analysisMenuOptions('indicator', metadata, CHART_ANALYSIS_MODULES, enabled.indicators)
   const toolOptions = analysisMenuOptions('drawing-tool', metadata, CHART_ANALYSIS_MODULES, enabled.tools)
@@ -81,11 +81,11 @@ export function CandlestickChartHeader({ instanceId }: ToolViewProps) {
     <div data-chart-controls="" className="flex min-w-0 flex-wrap items-center gap-1" onMouseDown={stopDrag} onTouchStart={stopDrag} onPointerDown={stopDrag}>
       <select aria-label="Exchange" data-chart-menu="exchange" title="Exchange" className={MENU_CLASS} value={selection.connectorId} disabled={!enabled.exchange} onChange={(event) => update('connectorId', event.target.value)}>
         <option value="">Exchange</option>
-        {connectors.map((record) => <option key={record.id} value={record.id}>{record.displayName}</option>)}
+        {connectors.map((option) => <option key={option.value} value={option.value} disabled={option.disabled} title={option.reason}>{option.disabled ? `${option.label} — ${option.reason}` : option.label}</option>)}
       </select>
       <select aria-label="Symbol" data-chart-menu="symbol" title="Symbol" className={MENU_CLASS} value={selection.instrument} disabled={!enabled.symbol} onChange={(event) => update('instrument', event.target.value)}>
         <option value="">Symbol</option>
-        {instruments.map((instrument) => <option key={instrument} value={instrument}>{instrumentLabel(instrument)}</option>)}
+        {instruments.map((option) => <option key={option.value} value={option.value} disabled={option.disabled} title={option.reason}>{option.disabled ? `${option.label} — ${option.reason}` : option.label}</option>)}
       </select>
       <select aria-label="Timeframe" data-chart-menu="timeframe" title="Timeframe" className={MENU_CLASS} value={selection.timeframe} disabled={!enabled.timeframe} onChange={(event) => update('timeframe', event.target.value)}>
         <option value="">Timeframe</option>
@@ -418,7 +418,7 @@ export function CandlestickChartBody({ instanceId }: ToolViewProps) {
 export const CandlestickChartTool: Tool = {
   identity: { id: 'candlestick-chart', displayName: 'Candlestick Chart', version: '0.1.0', author: '0xViz' },
   defaultSize: { w: 12, h: 18 },
-  supportedData: [{ dataType: 'candles', instruments: ['BTCUSDT'] }],
+  supportedData: CANDLESTICK_CHART_SUPPORTED_DATA,
   header: CandlestickChartHeader,
   body: CandlestickChartBody,
 }

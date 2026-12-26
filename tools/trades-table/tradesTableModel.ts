@@ -8,7 +8,11 @@ export const TRADES_TABLE_VALUE = 'latest-trades'
 export const TRADES_TABLE_VALUE_LABEL = 'Latest 100 Trades'
 export const TRADES_TABLE_ROW_CAP = 100
 export const TRADES_TABLE_FLUSH_MS = 100
-const INSTRUMENT_LABELS: Readonly<Record<string, string>> = { BTCUSDT: 'BTCUSDT USD-M perpetual' }
+const CONNECTOR_INSTRUMENT_LABELS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  'binance-usdm': { BTCUSDT: 'BTCUSDT USD-M perpetual' },
+  hyperliquid: { BTCUSDT: 'BTCUSDT USDC perpetual' },
+  lighter: { BTCUSDT: 'BTCUSDT USDC perpetual' },
+}
 const DATA_TYPE_LABELS: Readonly<Record<DataType, string>> = { trades: 'Trades', candles: 'Candles' }
 export type TradesTableValue = 'latest-trades'
 export interface TradesTableSelection { connectorId: string; instrument: string; dataType: DataType | ''; value: TradesTableValue | '' }
@@ -35,7 +39,8 @@ export function tradesTableRequestKey(request: DataSelection | undefined): strin
 export interface TradesTableOption { readonly value: string; readonly label: string; readonly disabled: boolean; readonly reason?: string }
 const connectorRecords = (registry: ModuleRegistry): ConnectorMetadata[] => registry.list('connector').filter((record): record is ConnectorMetadata => record.type === 'connector')
 const connectorRecord = (registry: ModuleRegistry, connectorId: string): ConnectorMetadata | undefined => connectorRecords(registry).find((record) => record.id === connectorId)
-const instrumentLabel = (instrument: string): string => INSTRUMENT_LABELS[instrument] ?? instrument
+const instrumentLabel = (connector: ConnectorMetadata, instrument: string): string =>
+  CONNECTOR_INSTRUMENT_LABELS[connector.id]?.[instrument] ?? instrument
 export function tradesTableConnectorOptions(registry: ModuleRegistry): TradesTableOption[] {
   return connectorRecords(registry).map((record) => { const compatibility = registry.checkCompatibility(TRADES_TABLE_ID, record.id); return { value: record.id, label: record.displayName, disabled: !compatibility.compatible, reason: compatibility.compatible ? undefined : compatibility.reason } })
 }
@@ -46,7 +51,8 @@ export function tradesTableInstrumentOptions(registry: ModuleRegistry, connector
   for (const capability of connector.capabilities) for (const instrument of capability.instruments) if (!instruments.includes(instrument)) instruments.push(instrument)
   return instruments.map((instrument) => {
     const supported = TRADES_TABLE_SUPPORTED_DATA.some((capability) => capability.instruments.includes(instrument) && connector.capabilities.some((available) => available.dataType === capability.dataType && available.instruments.includes(instrument)))
-    return { value: instrument, label: instrumentLabel(instrument), disabled: !supported, reason: supported ? undefined : `Trades Table does not support ${instrumentLabel(instrument)} with connector "${connector.displayName}".` }
+    const label = instrumentLabel(connector, instrument)
+    return { value: instrument, label, disabled: !supported, reason: supported ? undefined : `Trades Table does not support ${label} with connector "${connector.displayName}".` }
   })
 }
 export function tradesTableDataTypeOptions(registry: ModuleRegistry, connectorId: string, instrument: string): TradesTableOption[] {
