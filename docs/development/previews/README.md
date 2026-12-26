@@ -50,20 +50,24 @@ and
 - Every push replaces the whole `pr-<number>/` directory, so the stable PR URL resolves to the
   current head and superseded-head artifacts are not left behind.
 - The publish workflow updates the PR description with a current `Preview:` line and maintains one
-  marker comment containing the preview URL, deployed head SHA, artifact path, workflow run link
-  and retention/cleanup owner. Tester and Reviewer evidence can point at the same head.
+  workflow-owned marker comment containing the preview URL, deployed head SHA, artifact path,
+  workflow run link and retention/cleanup owner; duplicate bot marker comments are removed. Tester
+  and Reviewer evidence can point at the same head.
 - On `closed` with `merged == true`, the cleanup job revalidates that the PR is merged before every
-  push attempt and removes only `pr-<number>/` in the preview repository, then records the cleanup
-  in the PR description and marker comment. A PR closed without merging keeps its preview until
-  the user explicitly requests cleanup.
+  push attempt and removes only `pr-<number>/` in the preview repository; the serialized record job
+  then writes the retired status to the PR description and workflow-owned marker comment. A PR
+  closed without merging keeps its preview until the user explicitly requests cleanup.
 - Manual `workflow_dispatch` on the publish workflow takes a merged `pr_number` and retires its
   preview for rollout recovery. The build workflow intentionally has no manual dispatch of
   untrusted PR heads; it runs only from `pull_request` events with paths that can affect the app.
 - Publication and cleanup do not use cancelling concurrency; they serialize validated mutations at
   the preview repository via git push compare-and-swap retries, revalidating live PR state before
   each push. A rejected push is retried from the latest `origin/main` with the mutation reapplied,
-  and a publication is reconciled and its status write suppressed if the PR merged or moved during
-  the push. The workflows do not run on a schedule, timer or external webhook.
+  and a publication is reconciled if the PR merged or moved during the push (closed-unmerged
+  previews are retained). Status writes run in a separate per-PR serialized record job that
+  revalidates live PR state/head before reconciling the PR description and owned marker comments;
+  duplicate bot marker comments are removed. The workflows do not run on a schedule, timer or
+  external webhook.
 
 ## Verification evidence
 

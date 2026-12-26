@@ -25,6 +25,10 @@ jobs:
     name: Publish preview
     if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
+    outputs:
+      pr_number: ${{ steps.resolve.outputs.pr_number }}
+      head_sha: ${{ steps.resolve.outputs.head_sha }}
+      changed: ${{ steps.update.outputs.published }}
     permissions:
       actions: read
       contents: read
@@ -78,6 +82,11 @@ jobs:
               PR_LIST=$(gh api -X GET "repos/${GITHUB_REPOSITORY}/pulls" -f state=open -f "head=${HEAD_OWNER}:${RUN_HEAD_BRANCH}" -f per_page=100)
               RESOLVED=$(printf '%s' "$PR_LIST" | jq -r --arg repo "$RUN_HEAD_REPO" --arg branch "$RUN_HEAD_BRANCH" --arg sha "$RUN_HEAD_SHA" --arg base "$GITHUB_REPOSITORY" '.[] | select(.head.repo.full_name == $repo and .head.ref == $branch and .head.sha == $sha and .base.repo.full_name == $base) | .number')
               RESOLVED_COUNT=$(printf '%s\n' "$RESOLVED" | grep -c . || true)
+              if [ "$RESOLVED_COUNT" -eq 0 ]; then
+                echo "skip=true" >> "$GITHUB_OUTPUT"
+                echo "::notice::No open pull request matches workflow_run head ${RUN_HEAD_SHA}; skipping stale run"
+                exit 0
+              fi
               if [ "$RESOLVED_COUNT" -ne 1 ]; then
                 echo "::error::Could not resolve a unique open pull request for workflow_run head ${RUN_HEAD_SHA} (${RUN_HEAD_REPO}:${RUN_HEAD_BRANCH})"
                 exit 1
@@ -270,105 +279,14 @@ jobs:
           echo "::error::Could not update the preview repository after retries"
           exit 1
 
-      - name: Record preview status on PR
-        if: steps.update.outputs.published == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ steps.resolve.outputs.pr_number }}
-          HEAD_SHA: ${{ steps.resolve.outputs.head_sha }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -euo pipefail
-          PR_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}")
-          STATE=$(printf '%s' "$PR_JSON" | jq -r '.state')
-          LIVE_SHA=$(printf '%s' "$PR_JSON" | jq -r '.head.sha')
-          if [ "$STATE" != "open" ] || [ "$LIVE_SHA" != "$HEAD_SHA" ]; then
-            echo "::notice::Skipping preview status update for PR #${PR_NUMBER}: live state=${STATE}, live head=${LIVE_SHA}, published head=${HEAD_SHA}"
-            exit 0
-          fi
-          PREVIEW_URL="${PREVIEW_URL_BASE}/pr-${PR_NUMBER}/"
-          PREVIEW_LINE="Preview: ${PREVIEW_URL}"
-          BODY_FILE="${RUNNER_TEMP}/pr-body-${PR_NUMBER}.md"
-          gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json body --jq '.body // ""' > "$BODY_FILE"
-          python3 - "$BODY_FILE" "$PREVIEW_LINE" <<'PY'
-          import re
-          import sys
-          from pathlib import Path
-
-          path = Path(sys.argv[1])
-          replacement = sys.argv[2]
-          text = path.read_text()
-          pattern = re.compile(r'^Preview:.*$', re.MULTILINE)
-          if pattern.search(text):
-              text = pattern.sub(lambda _match: replacement, text, count=1)
-          else:
-              text = text.rstrip() + '\n\n' + replacement + '\n'
-          path.write_text(text)
-          PY
-          jq -n --rawfile body "$BODY_FILE" '{body:$body}' | \
-            gh api --method PATCH "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --input - >/dev/null
-          COMMENT_FILE="${RUNNER_TEMP}/preview-comment-${PR_NUMBER}.md"
-          {
-            printf '%s\n' '<!-- 0xviz-preview -->'
-            printf '### 0xViz PR preview\n\n'
-            printf 'Preview: %s\n\n' "$PREVIEW_URL"
-            printf -- '- **Head:** `%s`\n' "$HEAD_SHA"
-            printf -- '- **Artifact:** %s%s/\n' "$PREVIEW_URL" "$HEAD_SHA"
-            printf -- '- **Workflow run:** %s\n' "$RUN_URL"
-            printf -- '- **Isolation:** separate public preview site; production is untouched.\n'
-            printf -- '- **Retention/cleanup:** retained until this PR is merged; confirmed merge removes only `pr-%s/`.\n' "$PR_NUMBER"
-          } > "$COMMENT_FILE"
-          COMMENT_ID=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
-            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- 0xviz-preview -->"))) | .id' | head -n 1)
-          if [ -n "$COMMENT_ID" ]; then
-            jq -n --rawfile body "$COMMENT_FILE" '{body:$body}' | \
-              gh api --method PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${COMMENT_ID}" --input - >/dev/null
-          else
-            jq -n --rawfile body "$COMMENT_FILE" '{body:$body}' | \
-              gh api --method POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" --input - >/dev/null
-          fi
-          PR_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}")
-          STATE=$(printf '%s' "$PR_JSON" | jq -r '.state')
-          MERGED_AT=$(printf '%s' "$PR_JSON" | jq -r '.merged_at')
-          if [ "$STATE" = "closed" ] && [ "$MERGED_AT" != "null" ] && [ -n "$MERGED_AT" ]; then
-            RETIRED_LINE="Preview: N/A — preview retired after merge"
-            gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json body --jq '.body // ""' > "$BODY_FILE"
-            python3 - "$BODY_FILE" "$RETIRED_LINE" <<'PY'
-          import re
-          import sys
-          from pathlib import Path
-
-          path = Path(sys.argv[1])
-          replacement = sys.argv[2]
-          text = path.read_text()
-          pattern = re.compile(r'^Preview:.*$', re.MULTILINE)
-          if pattern.search(text):
-              text = pattern.sub(lambda _match: replacement, text, count=1)
-          else:
-              text = text.rstrip() + '\n\n' + replacement + '\n'
-          path.write_text(text)
-          PY
-            jq -n --rawfile body "$BODY_FILE" '{body:$body}' | \
-              gh api --method PATCH "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --input - >/dev/null
-            RETIRED_COMMENT="${RUNNER_TEMP}/preview-comment-retired-${PR_NUMBER}.md"
-            {
-              printf '%s\n' '<!-- 0xviz-preview -->'
-              printf '### 0xViz PR preview — retired\n\n'
-              printf 'Preview for PR #%s was removed after confirmed merge. Only `pr-%s/` was removed; production was not touched.\n\n' "$PR_NUMBER" "$PR_NUMBER"
-              printf -- '- **Cleanup run:** %s\n' "$RUN_URL"
-            } > "$RETIRED_COMMENT"
-            RETIRED_ID=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
-              --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- 0xviz-preview -->"))) | .id' | head -n 1)
-            if [ -n "$RETIRED_ID" ]; then
-              jq -n --rawfile body "$RETIRED_COMMENT" '{body:$body}' | \
-                gh api --method PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${RETIRED_ID}" --input - >/dev/null
-            fi
-          fi
-
   cleanup:
     name: Retire merged preview
     if: (github.event_name == 'pull_request_target' && github.event.pull_request.merged == true) || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    outputs:
+      pr_number: ${{ steps.resolve.outputs.pr_number }}
+      head_sha: ${{ steps.resolve.outputs.head_sha }}
+      changed: ${{ steps.update.outputs.retired }}
     permissions:
       contents: read
       issues: write
@@ -474,16 +392,71 @@ jobs:
           echo "::error::Could not update the preview repository after retries"
           exit 1
 
-      - name: Record preview retirement on PR
-        if: steps.update.outputs.retired == 'true'
+  record:
+    name: Record reconciled preview status
+    needs: [publish, cleanup]
+    if: always() && (needs.publish.outputs.changed == 'true' || needs.cleanup.outputs.changed == 'true')
+    runs-on: ubuntu-latest
+    concurrency:
+      group: 0xviz-pr-preview-status-${{ needs.publish.outputs.pr_number || needs.cleanup.outputs.pr_number || github.run_id }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Write reconciled preview status
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ steps.resolve.outputs.pr_number }}
-          HEAD_SHA: ${{ steps.resolve.outputs.head_sha }}
+          PUBLISHED: ${{ needs.publish.outputs.changed }}
+          PUB_PR: ${{ needs.publish.outputs.pr_number }}
+          PUB_SHA: ${{ needs.publish.outputs.head_sha }}
+          CLN_PR: ${{ needs.cleanup.outputs.pr_number }}
+          CLN_SHA: ${{ needs.cleanup.outputs.head_sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          PREVIEW_LINE="Preview: N/A — preview retired after merge"
+          if [ "$PUBLISHED" = "true" ]; then
+            ACTION=publish
+            PR_NUMBER="$PUB_PR"
+            HEAD_SHA="$PUB_SHA"
+          else
+            ACTION=cleanup
+            PR_NUMBER="$CLN_PR"
+            HEAD_SHA="$CLN_SHA"
+          fi
+          if ! printf '%s' "$PR_NUMBER" | grep -Eq '^[1-9][0-9]*$'; then
+            echo "::error::Invalid pull request number for status record"
+            exit 1
+          fi
+          PR_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}")
+          STATE=$(printf '%s' "$PR_JSON" | jq -r '.state')
+          MERGED_AT=$(printf '%s' "$PR_JSON" | jq -r '.merged_at')
+          LIVE_SHA=$(printf '%s' "$PR_JSON" | jq -r '.head.sha')
+          STATUS=""
+          if [ "$ACTION" = "publish" ]; then
+            if [ "$STATE" = "open" ] && [ "$LIVE_SHA" = "$HEAD_SHA" ]; then
+              STATUS=active
+            elif [ "$STATE" = "closed" ] && [ "$MERGED_AT" != "null" ] && [ -n "$MERGED_AT" ]; then
+              STATUS=retired
+            else
+              echo "::notice::Skipping status write for superseded or closed-unmerged PR #${PR_NUMBER}"
+              exit 0
+            fi
+          else
+            if [ "$STATE" != "closed" ] || [ "$MERGED_AT" = "null" ] || [ -z "$MERGED_AT" ]; then
+              echo "::notice::Skipping retirement status for non-merged PR #${PR_NUMBER}"
+              exit 0
+            fi
+            STATUS=retired
+          fi
+          if [ "$STATUS" = "active" ]; then
+            PREVIEW_URL="${PREVIEW_URL_BASE}/pr-${PR_NUMBER}/"
+            PREVIEW_LINE="Preview: ${PREVIEW_URL}"
+          else
+            PREVIEW_URL=""
+            PREVIEW_LINE="Preview: N/A — preview retired after merge"
+          fi
           BODY_FILE="${RUNNER_TEMP}/pr-body-${PR_NUMBER}.md"
           gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json body --jq '.body // ""' > "$BODY_FILE"
           python3 - "$BODY_FILE" "$PREVIEW_LINE" <<'PY'
@@ -504,17 +477,36 @@ jobs:
           jq -n --rawfile body "$BODY_FILE" '{body:$body}' | \
             gh api --method PATCH "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --input - >/dev/null
           COMMENT_FILE="${RUNNER_TEMP}/preview-comment-${PR_NUMBER}.md"
-          {
-            printf '%s\n' '<!-- 0xviz-preview -->'
-            printf '### 0xViz PR preview — retired\n\n'
-            printf 'Preview for PR #%s at head `%s` was removed after confirmed merge. Only `pr-%s/` was removed; production was not touched.\n\n' "$PR_NUMBER" "$HEAD_SHA" "$PR_NUMBER"
-            printf -- '- **Cleanup run:** %s\n' "$RUN_URL"
-          } > "$COMMENT_FILE"
-          COMMENT_ID=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
-            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- 0xviz-preview -->"))) | .id' | head -n 1)
-          if [ -n "$COMMENT_ID" ]; then
+          if [ "$STATUS" = "active" ]; then
+            {
+              printf '%s\n' '<!-- 0xviz-preview -->'
+              printf '### 0xViz PR preview\n\n'
+              printf 'Preview: %s\n\n' "$PREVIEW_URL"
+              printf -- '- **Head:** `%s`\n' "$HEAD_SHA"
+              printf -- '- **Artifact:** %s%s/\n' "$PREVIEW_URL" "$HEAD_SHA"
+              printf -- '- **Workflow run:** %s\n' "$RUN_URL"
+              printf -- '- **Isolation:** separate public preview site; production is untouched.\n'
+              printf -- '- **Retention/cleanup:** retained until this PR is merged; confirmed merge removes only `pr-%s/`.\n' "$PR_NUMBER"
+            } > "$COMMENT_FILE"
+          else
+            {
+              printf '%s\n' '<!-- 0xviz-preview -->'
+              printf '### 0xViz PR preview — retired\n\n'
+              printf 'Preview for PR #%s at head `%s` was retired after confirmed merge. Only `pr-%s/` was removed; production was not touched.\n\n' "$PR_NUMBER" "$HEAD_SHA" "$PR_NUMBER"
+              printf -- '- **Cleanup run:** %s\n' "$RUN_URL"
+            } > "$COMMENT_FILE"
+          fi
+          IDS=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- 0xviz-preview -->"))) | .id')
+          if [ -n "$IDS" ]; then
+            FIRST_ID=$(printf '%s\n' "$IDS" | head -n 1)
             jq -n --rawfile body "$COMMENT_FILE" '{body:$body}' | \
-              gh api --method PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${COMMENT_ID}" --input - >/dev/null
+              gh api --method PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${FIRST_ID}" --input - >/dev/null
+            printf '%s\n' "$IDS" | tail -n +2 | while read -r EXTRA_ID; do
+              if [ -n "$EXTRA_ID" ]; then
+                gh api --method DELETE "repos/${GITHUB_REPOSITORY}/issues/comments/${EXTRA_ID}" >/dev/null
+              fi
+            done
           else
             jq -n --rawfile body "$COMMENT_FILE" '{body:$body}' | \
               gh api --method POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" --input - >/dev/null
