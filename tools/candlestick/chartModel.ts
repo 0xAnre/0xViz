@@ -316,6 +316,12 @@ export type ChartLineWidth = 1 | 2 | 3 | 4
 /** Explicit appearance overrides resolved by Global → Tool → Widget; absent fields use theme tokens. */
 export interface ChartAppearanceOverrides { readonly candleUpColor?: string; readonly candleDownColor?: string; readonly indicatorColor?: string; readonly indicatorLineWidth?: number }
 export interface ChartColors { background: string; text: string; labelText: string; crosshair: string; up: string; down: string; long: string; short: string; series: readonly string[]; paneSeparator: string; paneSeparatorHover: string; lineWidth: ChartLineWidth }
+export interface ChartPaneChrome { readonly separatorColor: string; readonly separatorHoverColor: string }
+export const CHART_PANE_SEPARATOR_HOVER_OPACITY = 0.24
+/** 0xDeck chartPaneChrome: native pane separators rest on the chart background and brighten to 24 % ink on hover. */
+export function chartPaneChrome(colors: Pick<ChartColors, 'background' | 'text'>): ChartPaneChrome {
+  return { separatorColor: colors.background, separatorHoverColor: alphaColor(colors.text, CHART_PANE_SEPARATOR_HOVER_OPACITY) }
+}
 /** 0xDeck chart chrome: --chart-background, muted axes at 50 %, foreground crosshair at 50 %, --up/--down candles. */
 export function chartColors(input: ChartColorInput): ChartColors {
   const overrides = input.overrides ?? {}

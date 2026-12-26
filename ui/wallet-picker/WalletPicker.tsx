@@ -2,8 +2,8 @@ import { useId, useState, useSyncExternalStore, type FormEvent } from 'react'
 import type { LayoutStorageLike } from '../../workspace/layoutStorage.ts'
 import type { TrackedWalletSelection } from '../../workspace/wallets/index.ts'
 import { WALLET_VENUE_OPTIONS, createWalletPickerController, walletVenueLabel, type WalletPickerController } from './controller.ts'
-const BUTTON = 'inline-flex shrink-0 items-center justify-center rounded-md bg-secondary px-2 py-1 text-xs font-medium text-secondary-foreground ring-1 ring-border hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-40'
-const INPUT = 'h-7 w-full rounded-md border border-input bg-secondary px-2 font-mono text-xs text-secondary-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring'
+const BUTTON = 'inline-flex h-6 shrink-0 items-center justify-center rounded-md bg-secondary px-2 text-xs font-medium text-secondary-foreground ring-1 ring-border hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-40'
+const INPUT = 'h-6 w-full rounded-md border border-input bg-secondary px-2 font-mono text-xs text-secondary-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring'
 export interface WalletPickerProps { readonly controller?: WalletPickerController; readonly storage?: LayoutStorageLike | null; readonly onChange?: (selection: TrackedWalletSelection | null) => void }
 /** Read-only tracked public-wallet picker for Hyperliquid or Lighter; no signing, credentials, network or account. */
 export function WalletPicker({ controller, storage, onChange }: WalletPickerProps) {
@@ -14,11 +14,11 @@ export function WalletPicker({ controller, storage, onChange }: WalletPickerProp
   const invalid = state.validation !== null && !state.validation.ok, saved = state.selection
   const submit = (event: FormEvent<HTMLFormElement>) => { event.preventDefault(); active.save() }
   return (
-    <section aria-labelledby={headingId} data-wallet-picker="" data-wallet-venue={state.venue} data-wallet-saved={String(saved !== null)} className="flex flex-col gap-2 rounded-lg bg-card p-3 text-xs/relaxed text-card-foreground ring-1 ring-foreground/10">
-      <header className="border-b border-border pb-2"><h2 id={headingId} className="text-sm font-semibold">Tracked wallet</h2>
+    <section aria-labelledby={headingId} data-wallet-picker="" data-wallet-venue={state.venue} data-wallet-saved={String(saved !== null)} className="flex flex-col gap-1.5 rounded-lg bg-card p-2.5 text-xs/relaxed text-card-foreground ring-1 ring-foreground/10">
+      <header className="border-b border-border pb-1.5"><h2 id={headingId} className="text-xs font-semibold">Tracked wallet</h2>
         <p className="text-muted-foreground">Track a read-only public wallet on Hyperliquid or Lighter. No signing, credentials, private keys or account.</p></header>
-      <form data-wallet-form="" onSubmit={submit} className="flex flex-col gap-2">
-        <fieldset className="flex flex-col gap-1 rounded-md border border-border bg-background p-2">
+      <form data-wallet-form="" onSubmit={submit} className="flex flex-col gap-1.5">
+        <fieldset className="flex flex-col gap-1 rounded-md border border-border bg-background p-1.5">
           <legend className="px-1 text-[0.65rem] font-semibold uppercase tracking-wide text-muted-foreground">Venue</legend>
           <div className="flex flex-wrap gap-2">
             {WALLET_VENUE_OPTIONS.map((option) => (
@@ -39,7 +39,7 @@ export function WalletPicker({ controller, storage, onChange }: WalletPickerProp
         </div>
       </form>
       <p role="status" aria-live="polite" data-wallet-status={state.status.kind} className="min-h-4 break-words text-muted-foreground">{state.status.message}</p>
-      {saved && <p data-wallet-selection="" data-wallet-selection-venue={saved.venue} data-wallet-selection-address={saved.address} className="break-words font-mono text-[0.7rem] text-muted-foreground">Tracking {walletVenueLabel(saved.venue)} · {saved.address}</p>}
+      {saved && <p data-wallet-selection="" data-wallet-selection-venue={saved.venue} data-wallet-selection-address={saved.address} className="break-words font-mono text-xs text-muted-foreground">Tracking {walletVenueLabel(saved.venue)} · {saved.address}</p>}
     </section>
   )
 }

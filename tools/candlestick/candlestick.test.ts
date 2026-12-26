@@ -11,7 +11,7 @@ import { BTC_CANDLESTICK_CHART_PRESET, BTC_VWAP_WORKSPACE_PRESET } from '../../w
 import { applyWidgetRuntimePatch } from '../../container/widgetRuntime.ts'
 import {
   CANDLESTICK_CHART_ID, CANDLESTICK_CHART_SUPPORTED_DATA, DEFAULT_CHART_SELECTION, EMPTY_SELECTION, alphaColor, applySelection, chartColors, chartConnectorOptions,
-  chartInstrumentOptions, chartLayerSources, chartSelectionFromConfig, chartSelectionPatch, chartWidgetSignature, compatibleConnectors, createChartInstanceStore,
+  chartInstrumentOptions, chartLayerSources, chartPaneChrome, chartSelectionFromConfig, chartSelectionPatch, chartWidgetSignature, compatibleConnectors, createChartInstanceStore,
   createIndicatorLayer, cssColorToRgb, defaultChartSelection, instrumentLabel, instrumentsFor, menuAvailability, persistableSelectionPatch, restorableChartLayerSources, restoreChartLayers,
   selectionRequest, serializeChartLayers, toChartCandles,
 } from './chartModel.ts'
@@ -100,6 +100,12 @@ check(dark.crosshair.startsWith('rgba(') && dark.crosshair.endsWith(', 0.5)'), '
 check(dark.up.startsWith('rgb(') && dark.down.startsWith('rgb(') && dark.up !== dark.down, 'up/down candle tokens resolve distinctly')
 const cream = chartColors({ background: '#fdf6e3', foreground: 'oklch(0.27 0.022 55)', mutedForeground: 'oklch(0.47 0.028 60)', up: 'oklch(0.5 0.11 152)', down: 'oklch(0.48 0.185 27.5)' })
 eq(cream.background, 'rgb(253, 246, 227)', 'cream chart background is cream')
+// 0xDeck chartPaneChrome: separators rest on the chart background and brighten to 24 % foreground ink on hover.
+const darkPane = chartPaneChrome(dark), creamPane = chartPaneChrome(cream)
+eq(darkPane.separatorColor, dark.background, 'dark pane separator rests on the chart background')
+check(darkPane.separatorHoverColor === alphaColor(dark.text, 0.24) && darkPane.separatorHoverColor.endsWith(', 0.24)'), 'dark pane separator hover uses 24% foreground ink')
+eq(creamPane.separatorColor, cream.background, 'cream pane separator rests on the cream chart background')
+check(creamPane.separatorHoverColor === alphaColor(cream.text, 0.24) && creamPane.separatorHoverColor !== cream.paneSeparatorHover && dark.paneSeparatorHover.endsWith(', 0.2)'), 'pane chrome replaces the legacy 20% hover while the analysis layer palette stays compatible')
 
 const metadata = MODULE_METADATA.find((record) => record.id === CANDLESTICK_CHART_ID)
 check(metadata?.type === 'tool' && metadata.displayName === 'Candlestick Chart' && metadata.version === '0.1.0' && metadata.author === '0xViz', 'Candlestick Chart metadata registered')
@@ -224,6 +230,19 @@ check(indicatorRuntimeSource.includes("from './connectorRuntime.ts'") && indicat
 const uiSource = readFileSync(new URL('../../ui/chart/ChartAnalysisUi.tsx', import.meta.url), 'utf8')
 check(uiSource.includes('data-layer-setting=') && uiSource.includes('data-layer-status=') && !/\b(?:ema|rsi|cvd|vwap|liquidation)\b/i.test(uiSource), 'chart analysis UI stays generic while rendering layer status and settings controls')
 check(uiSource.includes('data-drawing-visible=') && uiSource.includes('data-drawing-locked=') && uiSource.includes('data-drawing-delete=') && uiSource.includes('data-drawing-setting='), 'chart analysis UI renders generic drawing visibility, lock, settings and delete controls')
+const headerSource = toolSource.slice(toolSource.indexOf('export function CandlestickChartHeader'), toolSource.indexOf('function readChartColors'))
+check(headerSource.includes('ChartMenu') && headerSource.includes('overflow-x-auto') && !/flex-wrap/.test(headerSource), 'chart header keeps every control on one compact scrollable 24px row')
+check(headerSource.includes('@container') && headerSource.includes('@min-[31.5rem]') && headerSource.includes('overflow-x-auto') && !/flex-wrap/.test(headerSource), 'chart header fits the narrow chart card and restores the labelled 0xDeck row in expanded cards via container queries')
+check(headerSource.includes('compactLabel={compactConnector}') && headerSource.includes('compactLabel={compactInstrument}') && headerSource.includes("replace(/ USD-M$/, '')") && headerSource.includes("split(' ')[0]"), 'narrow chart cards show compact Connector and Symbol labels while dropdowns keep the full metadata labels')
+check(!headerSource.includes('name="layers"') && headerSource.includes("analysisMenuOptions('layer'") && headerSource.includes("group: 'Layers'") && headerSource.includes('indicatorIds.has(id) ? addIndicator(id) : addLayer(id)'), 'Layers options are grouped into the Indicators menu while retaining the existing attach paths')
+check(headerSource.includes('icon={<SlidersHorizontalIcon') && headerSource.includes('icon={<PencilRulerIcon'), 'Indicators and Tools collapse to compact icon triggers that keep their accessible labels')
+check(headerSource.includes('<ChartWalletControl') && headerSource.includes('chartLayerRuntime.setWallet(') && !toolSource.includes('w-64') && !toolSource.includes('data-chart-wallet-panel'), 'wallet picker moves from an absolute plot card to a compact header popover trigger while keeping the runtime callback')
+check(toolSource.includes('chartPaneChrome(') && toolSource.includes('separatorColor: panes.separatorColor') && toolSource.includes('separatorHoverColor: panes.separatorHoverColor'), 'native pane chrome applies the 0xDeck background separator palette over existing chart colors')
+check(uiSource.includes("from '../primitives/dropdown-menu'") && uiSource.includes("from '../primitives/header-select'") && uiSource.includes("from '../primitives/popover'") && uiSource.includes("from '../primitives/tooltip'"), 'chart controls reuse the F0 dropdown, header-select, popover and tooltip primitives')
+check(uiSource.includes('data-chart-wallet-trigger=') && uiSource.includes('<PopoverContent') && uiSource.includes('size="icon-sm"') && uiSource.includes('data-chart-wallet-popover='), 'wallet control renders a compact 24px icon trigger with a portaled popover')
+check(uiSource.includes('ICON_TRIGGER_CLASS') && uiSource.includes('@min-[31.5rem]') && uiSource.includes('compactLabel ?? fullText'), 'ChartMenu switches between the narrow 24px icon trigger and the labelled 0xDeck trigger inside container queries')
+check(uiSource.includes('DropdownMenuLabel') && uiSource.includes('option.group && option.group !== options[index - 1]?.group'), 'grouped menu options render a labelled section so merged Layers stay discoverable inside Indicators')
+check(uiSource.includes("if (items.length === 0 && activeToolId === '' && status !== 'error' && !statusMessage) return null") && uiSource.includes('rounded-lg bg-popover') && uiSource.includes('text-xs/relaxed text-popover-foreground'), 'empty idle drawing HUD stays hidden and both HUDs use compact 12px popover chrome')
 const modulesSource = readFileSync(new URL('../../app/modules.ts', import.meta.url), 'utf8')
 check(!modulesSource.includes('lightweight-charts') && !modulesSource.includes('CandlestickChartTool'), 'menu metadata loads no chart implementation or library')
 console.log(`PASS: candlestick chart checks (${checks} assertions)`)

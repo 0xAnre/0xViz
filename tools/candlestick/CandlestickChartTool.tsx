@@ -1,9 +1,10 @@
+import { PencilRulerIcon, SlidersHorizontalIcon } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { CandlestickData, CandlestickSeriesPartialOptions, ChartOptions, DeepPartial, IChartApi, ISeriesApi, Time } from 'lightweight-charts'
 import { TIMEFRAMES, candleSeriesKey, type Candle, type DataSelection, type Tool, type ToolViewProps } from '../../contracts/index.ts'
 import { moduleRegistry } from '../../app/modules.ts'
 import type { IndicatorSubscription } from '../../engine/index.ts'
-import { ChartMenu, DrawingSurface, LayerSurface, type LayerSourceSelect } from '../../ui/chart/ChartAnalysisUi'
+import { ChartControlProvider, ChartMenu, ChartWalletControl, DrawingSurface, LayerSurface, type LayerSourceSelect } from '../../ui/chart/ChartAnalysisUi'
 import { WalletPicker } from '../../ui/wallet-picker/index.ts'
 import { CHART_ANALYSIS_MODULES } from '../chart/analysisModules.ts'
 import { analysisMenuOptions, subscribeChartViewRedraw, type ChartLayerSeries } from '../chart/chartHost.ts'
@@ -21,7 +22,7 @@ import { attachChartDrawingRuntime, DRAWING_STATUS_LABELS, type ChartDrawingRunt
 import { drawingSettingControls } from '../drawings/settings.ts'
 import {
   CANDLESTICK_CHART_ID, CANDLESTICK_CHART_SUPPORTED_DATA, EMPTY_SELECTION, applySelection, chartColors, chartConnectorOptions, chartInstrumentOptions, chartLayerSources, chartSelectionFromConfig,
-  chartWidgetSignature, createChartInstanceStore, createIndicatorLayer, menuAvailability, persistableSelectionPatch, restorableChartLayerSources, restoreChartLayers, selectionRequest, serializeChartLayers, toChartCandles,
+  chartPaneChrome, chartWidgetSignature, createChartInstanceStore, createIndicatorLayer, menuAvailability, persistableSelectionPatch, restorableChartLayerSources, restoreChartLayers, selectionRequest, serializeChartLayers, toChartCandles,
   type ChartAppearanceOverrides, type ChartColors, type ChartLayerSourceConfig, type ChartLayerSourceSet, type SelectionField,
 } from './chartModel.ts'
 import { useWidgetRuntime } from '../../container/widgetRuntime.ts'
@@ -35,7 +36,6 @@ const candlesEngine = chartIndicatorRuntime.candles
 
 const TRADINGVIEW_URL = 'https://www.tradingview.com/'
 const ATTRIBUTION_TEXT = 'TradingView Lightweight Charts™ · Copyright (с) 2025 TradingView, Inc.'
-const MENU_CLASS = 'h-5 max-w-[7.5rem] min-w-0 rounded-sm border border-border bg-popover px-1 text-[0.65rem] text-popover-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-40'
 const STATUS_LABELS: Record<ChartStatus, string> = { empty: 'Empty', loading: 'Loading', live: 'Live', error: 'Error' }
 const STATUS_DOTS: Record<ChartStatus, string> = { empty: 'bg-muted-foreground', loading: 'bg-chart-2', live: 'bg-up', error: 'bg-down' }
 
@@ -85,7 +85,7 @@ function layerSourceForFamily(layers: readonly ChartLayerSeries[], family: Layer
   return { connectorId: defaults.connectorId, dataType: family === 'liquidations' ? 'liquidations' : 'priceLevels', instrument: defaults.instrument }
 }
 
-/** Tool Header menus: Exchange → Symbol → Timeframe; Indicators/Tools enable when data is selected. */
+/** Tool Header menus: one compact 24px row — Exchange/Symbol/Timeframe selects, grouped Indicators + Layers menu, Tools menu and the wallet popover when position markers are attached. */
 export function CandlestickChartHeader({ instanceId }: ToolViewProps) {
   const [selection, update] = useChartSelection(instanceId)
   const runtime = useWidgetRuntime()
@@ -98,6 +98,15 @@ export function CandlestickChartHeader({ instanceId }: ToolViewProps) {
   const toolOptions = analysisMenuOptions('drawing-tool', metadata, CHART_ANALYSIS_MODULES, enabled.tools)
   const layerOptions = analysisMenuOptions('layer', metadata, CHART_ANALYSIS_MODULES, enabled.indicators).map((option) =>
     analysis.layers.some((layer) => layer.attachment.moduleId === option.id) ? { ...option, disabled: true, reason: 'Layer is already attached.' } : option)
+  const studyOptions = [...indicatorOptions, ...layerOptions.map((option) => ({ ...option, group: 'Layers' }))]
+  const indicatorIds = new Set(CHART_ANALYSIS_MODULES.indicators.map((indicator) => indicator.identity.id))
+  const selectedConnector = connectors.find((option) => option.value === selection.connectorId)?.label
+  const selectedInstrument = instruments.find((option) => option.value === selection.instrument)?.label
+  const compactConnector = selectedConnector?.replace(/ USD-M$/, '')
+  const compactInstrument = selectedInstrument?.split(' ')[0]
+  const positionMarkersAttached = analysis.layers.some((layer) => chartLayerDefinition(layer.attachment.moduleId)?.family === 'position-markers')
+  const selectionOptions = (options: readonly { readonly value: string; readonly label: string; readonly disabled?: boolean; readonly reason?: string }[]) =>
+    options.map((option) => ({ id: option.value, label: option.label, disabled: option.disabled, reason: option.reason }))
   const addIndicator = (moduleId: string) => {
     const indicator = CHART_ANALYSIS_MODULES.indicators.find((candidate) => candidate.identity.id === moduleId)
     if (!indicator) return
@@ -114,23 +123,20 @@ export function CandlestickChartHeader({ instanceId }: ToolViewProps) {
     runtime.update({ settings: { layers: serializeChartLayers(chartAnalysisState(instanceId).layers) } })
   }
   return (
-    <div data-chart-controls="" className="flex min-w-0 flex-wrap items-center gap-1" onMouseDown={stopDrag} onTouchStart={stopDrag} onPointerDown={stopDrag}>
-      <select aria-label="Exchange" data-chart-menu="exchange" title="Exchange" className={MENU_CLASS} value={selection.connectorId} disabled={!enabled.exchange} onChange={(event) => update('connectorId', event.target.value)}>
-        <option value="">Exchange</option>
-        {connectors.map((option) => <option key={option.value} value={option.value} disabled={option.disabled} title={option.reason}>{option.disabled ? `${option.label} — ${option.reason}` : option.label}</option>)}
-      </select>
-      <select aria-label="Symbol" data-chart-menu="symbol" title="Symbol" className={MENU_CLASS} value={selection.instrument} disabled={!enabled.symbol} onChange={(event) => update('instrument', event.target.value)}>
-        <option value="">Symbol</option>
-        {instruments.map((option) => <option key={option.value} value={option.value} disabled={option.disabled} title={option.reason}>{option.disabled ? `${option.label} — ${option.reason}` : option.label}</option>)}
-      </select>
-      <select aria-label="Timeframe" data-chart-menu="timeframe" title="Timeframe" className={MENU_CLASS} value={selection.timeframe} disabled={!enabled.timeframe} onChange={(event) => update('timeframe', event.target.value)}>
-        <option value="">Timeframe</option>
-        {TIMEFRAMES.map((timeframe) => <option key={timeframe} value={timeframe}>{timeframe}</option>)}
-      </select>
-      <ChartMenu name="indicators" label="Indicators" value="" options={indicatorOptions} disabled={!enabled.indicators} disabledReason="Select Exchange, Symbol and Timeframe first." onChange={addIndicator} />
-      <ChartMenu name="tools" label="Tools" value={analysis.activeDrawingToolId} options={toolOptions} disabled={!enabled.tools} disabledReason="Select Exchange, Symbol and Timeframe first." onChange={(id) => setActiveDrawingTool(instanceId, id)} />
-      <ChartMenu name="layers" label="Layers" value="" options={layerOptions} disabled={!enabled.indicators} disabledReason="Select Exchange, Symbol and Timeframe first." onChange={addLayer} />
+    <ChartControlProvider>
+    <div data-chart-controls="" className="@container flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] @min-[31.5rem]:gap-1 [&::-webkit-scrollbar]:hidden" onMouseDown={stopDrag} onTouchStart={stopDrag} onPointerDown={stopDrag}>
+      <ChartMenu name="exchange" label="Exchange" value={selection.connectorId} compactLabel={compactConnector} options={selectionOptions(connectors)} disabled={!enabled.exchange} className="w-auto max-w-[6.75rem] @min-[31.5rem]:w-[6.75rem]" onChange={(id) => update('connectorId', id)} />
+      <ChartMenu name="symbol" label="Symbol" value={selection.instrument} compactLabel={compactInstrument} options={selectionOptions(instruments)} disabled={!enabled.symbol} disabledReason="Select Exchange first." className="w-auto max-w-[6rem] @min-[31.5rem]:w-[7.25rem] @min-[31.5rem]:max-w-none" onChange={(id) => update('instrument', id)} />
+      <ChartMenu name="timeframe" label="Timeframe" value={selection.timeframe} options={TIMEFRAMES.map((timeframe) => ({ id: timeframe, label: timeframe }))} disabled={!enabled.timeframe} disabledReason="Select Symbol first." className="w-auto max-w-[3.5rem] @min-[31.5rem]:w-[4.25rem] @min-[31.5rem]:max-w-none" onChange={(id) => update('timeframe', id)} />
+      <ChartMenu name="indicators" label="Indicators" placeholder="Indicators" value="" icon={<SlidersHorizontalIcon aria-hidden="true" />} options={studyOptions} disabled={!enabled.indicators} disabledReason="Select Exchange, Symbol and Timeframe first." className="@min-[31.5rem]:w-[5.5rem]" onChange={(id) => (indicatorIds.has(id) ? addIndicator(id) : addLayer(id))} />
+      <ChartMenu name="tools" label="Tools" value={analysis.activeDrawingToolId} icon={<PencilRulerIcon aria-hidden="true" />} options={toolOptions} disabled={!enabled.tools} disabledReason="Select Exchange, Symbol and Timeframe first." className="@min-[31.5rem]:w-[4.25rem]" onChange={(id) => setActiveDrawingTool(instanceId, id)} />
+      {positionMarkersAttached && (
+        <ChartWalletControl label="Tracked wallet">
+          <WalletPicker onChange={(walletSelection) => chartLayerRuntime.setWallet(walletSelection)} />
+        </ChartWalletControl>
+      )}
     </div>
+    </ChartControlProvider>
   )
 }
 
@@ -143,14 +149,14 @@ function readChartColors(overrides: ChartAppearanceOverrides = {}): ChartColors 
   })
 }
 
-/** 0xDeck chart chrome: theme background, 50 % muted axis ink, dashed 50 % crosshair, native interactions. */
+/** 0xDeck chart chrome: theme background, 50 % muted axis ink, dashed 50 % crosshair, background-resting pane separators, native interactions. */
 function chromeOptions(lwc: LightweightChartsModule, colors: ChartColors): DeepPartial<ChartOptions> {
-  const line = { color: colors.crosshair, width: 1 as const, style: lwc.LineStyle.LargeDashed, visible: true, labelVisible: true }
+  const line = { color: colors.crosshair, width: 1 as const, style: lwc.LineStyle.LargeDashed, visible: true, labelVisible: true }, panes = chartPaneChrome(colors)
   return {
     autoSize: true,
     layout: {
       background: { type: lwc.ColorType.Solid, color: colors.background }, textColor: colors.labelText, attributionLogo: true,
-      panes: { enableResize: true, separatorColor: colors.paneSeparator, separatorHoverColor: colors.paneSeparatorHover },
+      panes: { enableResize: true, separatorColor: panes.separatorColor, separatorHoverColor: panes.separatorHoverColor },
     },
     grid: { vertLines: { visible: false }, horzLines: { visible: false } },
     rightPriceScale: { textColor: colors.labelText, borderVisible: false }, timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false },
@@ -181,7 +187,6 @@ export function CandlestickChartBody({ instanceId }: ToolViewProps) {
   const indicatorLayerKey = JSON.stringify(analysis.layers.map((layer) => [layer.attachment.id, layer.attachment.moduleId, Object.keys(layer.attachment.settings).sort().map((key) => [key, layer.attachment.settings[key]])]))
   const chartLayerAttachments = analysis.layers.filter((layer) => isChartLayerModule(layer.attachment.moduleId))
   const chartLayerKey = JSON.stringify(chartLayerAttachments.map((layer) => [layer.attachment.id, layer.attachment.moduleId, layer.attachment.visible]))
-  const positionMarkersAttached = chartLayerAttachments.some((layer) => chartLayerDefinition(layer.attachment.moduleId)?.family === 'position-markers')
   const hostRef = useRef<HTMLDivElement>(null)
   const overlayRef = useRef<HTMLCanvasElement>(null)
   const drawingRuntimeRef = useRef<ChartDrawingRuntime | null>(null)
@@ -265,7 +270,10 @@ export function CandlestickChartBody({ instanceId }: ToolViewProps) {
     let disposed = false
     let observer: MutationObserver | null = null
     let analysisHost: ChartAnalysisHost | null = null, unregisterPanes: (() => void) | null = null, unregisterDrawing: (() => void) | null = null
-    const publish = (colors: ChartColors) => Object.assign((host as HTMLElement).dataset, { chartBackground: colors.background, chartUp: colors.up, chartDown: colors.down, chartLong: colors.long, chartShort: colors.short, chartLabel: colors.labelText, chartCrosshair: colors.crosshair, chartSeries: colors.series.join('|'), chartLineWidth: String(colors.lineWidth), chartPaneSeparator: colors.paneSeparator, chartPaneSeparatorHover: colors.paneSeparatorHover })
+    const publish = (colors: ChartColors) => {
+      const panes = chartPaneChrome(colors)
+      Object.assign((host as HTMLElement).dataset, { chartBackground: colors.background, chartUp: colors.up, chartDown: colors.down, chartLong: colors.long, chartShort: colors.short, chartLabel: colors.labelText, chartCrosshair: colors.crosshair, chartSeries: colors.series.join('|'), chartLineWidth: String(colors.lineWidth), chartPaneSeparator: panes.separatorColor, chartPaneSeparatorHover: panes.separatorHoverColor })
+    }
     const applyTheme = (chart: IChartApi, series: ISeriesApi<'Candlestick'>, mod: LightweightChartsModule) => {
       const colors = readChartColors(appearanceRef.current)
       publish(colors)
@@ -478,11 +486,6 @@ export function CandlestickChartBody({ instanceId }: ToolViewProps) {
         <div ref={hostRef} data-chart-canvas="" tabIndex={-1} className="h-full w-full outline-none" />
         <canvas ref={overlayRef} data-chart-drawing-overlay="" aria-hidden="true" className="pointer-events-none absolute inset-0 z-[5] h-full w-full" />
         <LayerSurface items={layerItems} onToggle={(id, visible) => { setAnalysisLayerVisible(instanceId, id, visible); persistLayers() }} onMove={(id, direction) => { reorderAnalysisLayer(instanceId, id, direction); persistLayers() }} onRemove={(id) => { removeAnalysisLayer(instanceId, id); persistLayers() }} onSetting={(id, key, value) => { setAnalysisLayerSetting(instanceId, id, key, value); persistLayers() }} />
-        {positionMarkersAttached && (
-          <div data-chart-wallet-panel="" className="absolute bottom-1 right-1 z-10 w-64 max-w-[70%]">
-            <WalletPicker onChange={(walletSelection) => chartLayerRuntime.setWallet(walletSelection)} />
-          </div>
-        )}
         <DrawingSurface items={drawingItems} activeToolId={analysis.activeDrawingToolId} activeToolLabel={activeDrawingTool?.identity.displayName} pendingAnchors={analysis.drawingView.pendingAnchors} status={analysis.drawingView.status} statusLabel={DRAWING_STATUS_LABELS[analysis.drawingView.status]} statusMessage={analysis.drawingView.message} persistedCount={analysis.drawingView.persisted} onSelect={(id) => drawingRuntimeRef.current?.select({ drawingId: id })} onToggle={(id, visible) => drawingRuntimeRef.current?.setVisible(id, visible)} onLock={(id, locked) => drawingRuntimeRef.current?.setLocked(id, locked)} onSetting={(id, key, value) => drawingRuntimeRef.current?.updateSetting(id, key, value)} onDelete={(id) => drawingRuntimeRef.current?.deleteDrawing(id)} onCancelTool={() => drawingRuntimeRef.current?.cancelActiveTool()} onReset={() => drawingRuntimeRef.current?.reset()} />
         {overlay && <p data-chart-overlay="" className="pointer-events-none absolute inset-0 flex items-center justify-center bg-card/70 px-3 text-center text-xs text-muted-foreground">{overlay}</p>}
       </div>
