@@ -11,7 +11,11 @@ export const LAST_PRICE_LABEL = 'Last Price'
 export const SPARKLINE_VARIANTS: readonly SparklineVariant[] = ['line', 'area', 'bar']
 export const DEFAULT_SPARKLINE_VARIANT: SparklineVariant = 'line'
 export const MIN_SPARKLINE_POINTS = 2
-const INSTRUMENT_LABELS: Readonly<Record<string, string>> = { BTCUSDT: 'BTCUSDT USD-M perpetual' }
+const CONNECTOR_INSTRUMENT_LABELS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  'binance-usdm': { BTCUSDT: 'BTCUSDT USD-M perpetual' },
+  hyperliquid: { BTCUSDT: 'BTCUSDT USDC perpetual' },
+  lighter: { BTCUSDT: 'BTCUSDT USDC perpetual' },
+}
 const DATA_TYPE_LABELS: Readonly<Record<DataType, string>> = { trades: 'Trades', candles: 'Candles' }
 const VARIANT_LABELS: Readonly<Record<SparklineVariant, string>> = { line: 'Line', area: 'Area', bar: 'Bar' }
 
@@ -58,7 +62,8 @@ const connectorRecords = (registry: ModuleRegistry): ConnectorMetadata[] =>
   registry.list('connector').filter((record): record is ConnectorMetadata => record.type === 'connector')
 const connectorRecord = (registry: ModuleRegistry, connectorId: string): ConnectorMetadata | undefined =>
   connectorRecords(registry).find((record) => record.id === connectorId)
-const instrumentLabel = (instrument: string): string => INSTRUMENT_LABELS[instrument] ?? instrument
+const instrumentLabel = (connector: ConnectorMetadata, instrument: string): string =>
+  CONNECTOR_INSTRUMENT_LABELS[connector.id]?.[instrument] ?? instrument
 
 /** Compatible Connectors stay selectable; incompatible ones stay visible, disabled with the registry reason. */
 export function kpiConnectorOptions(registry: ModuleRegistry): KpiOption[] {
@@ -75,7 +80,8 @@ export function kpiInstrumentOptions(registry: ModuleRegistry, connectorId: stri
   for (const capability of connector.capabilities) for (const instrument of capability.instruments) if (!instruments.includes(instrument)) instruments.push(instrument)
   return instruments.map((instrument) => {
     const supported = KPI_CARD_SUPPORTED_DATA.some((capability) => capability.instruments.includes(instrument) && connector.capabilities.some((available) => available.dataType === capability.dataType && available.instruments.includes(instrument)))
-    return { value: instrument, label: instrumentLabel(instrument), disabled: !supported, reason: supported ? undefined : `KPI Card does not support ${instrumentLabel(instrument)} with connector "${connector.displayName}".` }
+    const label = instrumentLabel(connector, instrument)
+    return { value: instrument, label, disabled: !supported, reason: supported ? undefined : `KPI Card does not support ${label} with connector "${connector.displayName}".` }
   })
 }
 /** Data types known to the Connector or Tool; unsupported pairings stay disabled with a reason. */

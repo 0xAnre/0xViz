@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import type { Tool, ToolViewProps } from '../../contracts/index.ts'
 import { moduleRegistry } from '../../app/modules.ts'
-import { createBinanceUsdmConnector } from '../../connectors/binance/connector.ts'
-import { createTradesEngine } from '../../engine/index.ts'
+import { connectorEngines } from '../chart/connectorRuntime.ts'
 import { KpiCard } from '../../ui/visualizations/KpiCard.tsx'
 import type { SparklineVariant } from '../../ui/visualizations/sparklineGeometry.ts'
 import {
@@ -13,8 +12,8 @@ import {
   type KpiCardSelection, type KpiCardSelectionField, type KpiCardStatus, type KpiOption, type KpiSeriesState,
 } from './kpiCardModel.ts'
 
-/** One shared Trades engine shared by the KPI Card and Trades Table; the lazy-CCXT connector opens no exchange connection until the first selection. */
-export const tradesEngine = createTradesEngine([createBinanceUsdmConnector()])
+/** One shared multi-connector Trades engine (Binance USD-M, Hyperliquid, Lighter) shared by the KPI Card and Trades Table; lazy-CCXT connectors open no exchange connection until the first selection. */
+export const tradesEngine = connectorEngines.trades
 
 interface KpiWidgetState { readonly selection: KpiCardSelection; readonly variant: SparklineVariant }
 const EMPTY_WIDGET_STATE: KpiWidgetState = Object.freeze({ selection: EMPTY_KPI_CARD_SELECTION, variant: DEFAULT_SPARKLINE_VARIANT })

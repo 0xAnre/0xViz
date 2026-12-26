@@ -1,4 +1,5 @@
 /** Deterministic KPI Card checks (selection flow, compatibility, formatting, variants, states, metadata, import policy). */
+// @ts-ignore project test harness lacks @types/node declarations
 import { readFileSync } from 'node:fs'
 import type { ConnectorMetadata } from '../../contracts/index.ts'
 import { MODULE_METADATA, moduleRegistry } from '../../app/modules.ts'
@@ -45,10 +46,12 @@ same(kpiConnectorOptions(moduleRegistry).map((option) => [option.value, option.l
 ], 'registry lists Binance USD-M, Hyperliquid and Lighter as compatible Trades Connectors and keeps extended-only Connectors disabled')
 check(kpiConnectorOptions(moduleRegistry).filter((option) => option.disabled).every((option) => option.reason?.includes('declares no available data') === true), 'disabled Connectors carry the registry compatibility reason')
 same(kpiInstrumentOptions(moduleRegistry, 'binance-usdm'), [{ value: 'BTCUSDT', label: 'BTCUSDT USD-M perpetual', disabled: false }], 'Binance USD-M lists BTCUSDT USD-M perpetual')
-same(kpiInstrumentOptions(moduleRegistry, 'hyperliquid'), [{ value: 'BTCUSDT', label: 'BTCUSDT USD-M perpetual', disabled: false }], 'Hyperliquid lists BTCUSDT USD-M perpetual for its base Trades capability')
+same(kpiInstrumentOptions(moduleRegistry, 'hyperliquid'), [{ value: 'BTCUSDT', label: 'BTCUSDT USDC perpetual', disabled: false }], 'Hyperliquid lists BTCUSDT USDC perpetual for its base Trades capability')
+same(kpiInstrumentOptions(moduleRegistry, 'lighter'), [{ value: 'BTCUSDT', label: 'BTCUSDT USDC perpetual', disabled: false }], 'Lighter lists BTCUSDT USDC perpetual for its base Trades capability')
 const dataTypes = kpiDataTypeOptions(moduleRegistry, 'binance-usdm', 'BTCUSDT')
 same(dataTypes.map((option) => [option.value, option.label, option.disabled]), [['trades', 'Trades', false], ['candles', 'Candles', true]], 'Trades is enabled and Candles is unavailable')
 check(dataTypes[1].reason?.includes('KPI Card does not support Candles') ?? false, 'unsupported Data type carries its reason')
+same(kpiDataTypeOptions(moduleRegistry, 'lighter', 'BTCUSDT').map((option) => [option.value, option.label, option.disabled]), [['trades', 'Trades', false]], 'Lighter offers only its supplied Trades data type')
 same(kpiValueOptions(kpiMenuAvailability(typed)), [{ value: LAST_PRICE_VALUE, label: LAST_PRICE_LABEL, disabled: false }], 'Last Price is available after data selection')
 const blockedValue = kpiValueOptions(kpiMenuAvailability(instrumented))[0]
 check(blockedValue.disabled && blockedValue.reason === KPI_MENU_REASONS.value, 'Value is unavailable with its reason before Data type selection')
@@ -110,7 +113,7 @@ same(delivered[1], { status: 'live', snapshot: recovered }, 'reconnected trade c
 check(listener.syncAllowed, 'sync is allowed again after a reconnected trade')
 listener.error(new Error('down again'), recovered); eq(delivered[2]?.status, 'error', 'subsequent errors stay reportable after recovery')
 listener.stop(); listener.trade(recovered); listener.error(new Error('ignored'))
-check(delivered.length === 3, 'stopped listener ignores later trades and errors')
+eq(delivered.length, 3, 'stopped listener ignores later trades and errors')
 
 const metadata = MODULE_METADATA.find((record) => record.id === KPI_CARD_ID)
 check(metadata?.type === 'tool' && metadata.displayName === KPI_CARD_NAME && metadata.version === '0.1.0' && metadata.author === '0xViz', 'KPI Card metadata stays registered')
@@ -121,7 +124,7 @@ const toolSource = readFileSync(new URL('./KpiCardTool.tsx', import.meta.url), '
 check(!/(?:from|import\()\s*['"]ccxt/i.test(toolSource), 'KPI Card Tool has no static CCXT import')
 check(!/new WebSocket|EventSource|fetch\(/.test(toolSource), 'KPI Card Tool opens no direct exchange connection')
 check(!/\b(?:setInterval|setTimeout|requestAnimationFrame|ResizeObserver|MutationObserver|IntersectionObserver)\b/.test(toolSource), 'KPI Card Tool adds no per-widget timers or observers')
-check(toolSource.includes('createTradesEngine') && toolSource.includes('subscribeTrades') && toolSource.includes('getTradesSeries'), 'KPI Card Tool consumes the shared bounded Trades series')
+check(toolSource.includes('connectorEngines.trades') && !toolSource.includes('createTradesEngine(') && toolSource.includes('subscribeTrades') && toolSource.includes('getTradesSeries'), 'KPI Card Tool consumes the shared multi-connector bounded Trades series without creating an engine')
 check(toolSource.includes("from '../../ui/visualizations/KpiCard.tsx'") && toolSource.includes('sparklineVariant'), 'KPI Card Tool renders the pure KpiCard Sparkline variants')
 check(!toolSource.includes('Math.random') && !toolSource.includes('demo'), 'KPI Card Tool ships no synthetic product data')
 const modelSource = readFileSync(new URL('./kpiCardModel.ts', import.meta.url), 'utf8')

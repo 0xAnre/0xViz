@@ -1,12 +1,18 @@
-import type { Candle, CandleSeriesRequest, ConnectorMetadata, Indicator, ModuleMetadata, Timeframe } from '../../contracts/index.ts'
+import type { Candle, CandleSeriesRequest, ConnectorMetadata, DataCapability, Indicator, ModuleMetadata, Timeframe } from '../../contracts/index.ts'
 import { chartMenuAvailability, indicatorDefaultSettings, type ChartLayerSeries } from '../chart/chartHost.ts'
 export const CANDLESTICK_CHART_ID = 'candlestick-chart'
 export const CHART_LABEL_OPACITY = 0.5
+export const CANDLESTICK_CHART_SUPPORTED_DATA: readonly DataCapability[] = [{ dataType: 'candles', instruments: ['BTCUSDT'] }]
 export const INSTRUMENT_LABELS: Readonly<Record<string, string>> = { BTCUSDT: 'BTCUSDT USD-M perpetual' }
+export const CONNECTOR_INSTRUMENT_LABELS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  'binance-usdm': { BTCUSDT: 'BTCUSDT USD-M perpetual' },
+  hyperliquid: { BTCUSDT: 'BTCUSDT USDC perpetual' },
+  lighter: { BTCUSDT: 'BTCUSDT USDC perpetual' },
+}
 export interface ChartSelection { connectorId: string; instrument: string; timeframe: Timeframe | '' }
 export const EMPTY_SELECTION: ChartSelection = Object.freeze({ connectorId: '', instrument: '', timeframe: '' })
 export type SelectionField = 'connectorId' | 'instrument' | 'timeframe'
-export interface MetadataRegistry { list(type?: 'connector'): readonly ModuleMetadata[]; checkCompatibility(toolId: string, connectorId: string): { compatible: boolean } }
+export interface MetadataRegistry { list(type?: 'connector'): readonly ModuleMetadata[]; checkCompatibility(toolId: string, connectorId: string): { compatible: boolean; reason?: string } }
 
 export function applySelection(current: ChartSelection, field: SelectionField, value: string): ChartSelection {
   if (field === 'connectorId') return { connectorId: value, instrument: '', timeframe: '' }
@@ -17,13 +23,39 @@ export function applySelection(current: ChartSelection, field: SelectionField, v
 export function menuAvailability(selection: ChartSelection) {
   return chartMenuAvailability({ connector: selection.connectorId !== '', instrument: selection.instrument !== '', timeframe: selection.timeframe !== '' })
 }
+const connectorRecords = (registry: MetadataRegistry): ConnectorMetadata[] =>
+  registry.list('connector').filter((record): record is ConnectorMetadata => record.type === 'connector')
+const connectorRecord = (registry: MetadataRegistry, connectorId: string): ConnectorMetadata | undefined =>
+  connectorRecords(registry).find((record) => record.id === connectorId)
 /** Connector options read from registry metadata only, filtered by compatibility. */
 export const compatibleConnectors = (registry: MetadataRegistry): ConnectorMetadata[] =>
-  registry.list('connector').filter((record): record is ConnectorMetadata =>
-    record.type === 'connector' && registry.checkCompatibility(CANDLESTICK_CHART_ID, record.id).compatible)
+  connectorRecords(registry).filter((record) => registry.checkCompatibility(CANDLESTICK_CHART_ID, record.id).compatible)
 export const instrumentsFor = (connector: ConnectorMetadata | undefined): readonly string[] =>
   connector?.capabilities.find((capability) => capability.dataType === 'candles')?.instruments ?? []
-export const instrumentLabel = (instrument: string): string => INSTRUMENT_LABELS[instrument] ?? instrument
+export const instrumentLabel = (instrument: string, connectorId?: string): string =>
+  connectorId === undefined ? (INSTRUMENT_LABELS[instrument] ?? instrument) : (CONNECTOR_INSTRUMENT_LABELS[connectorId]?.[instrument] ?? instrument)
+export interface ChartOption { readonly value: string; readonly label: string; readonly disabled: boolean; readonly reason?: string }
+/** Metadata-derived Connector options; incompatible Connectors stay visible, disabled with the registry reason. */
+export function chartConnectorOptions(registry: MetadataRegistry): ChartOption[] {
+  return connectorRecords(registry).map((record) => {
+    const compatibility = registry.checkCompatibility(CANDLESTICK_CHART_ID, record.id)
+    return { value: record.id, label: record.displayName, disabled: !compatibility.compatible, reason: compatibility.compatible ? undefined : compatibility.reason }
+  })
+}
+/** Metadata-derived Symbol options; unsupported instruments or missing Candles capability stay disabled with a reason. */
+export function chartInstrumentOptions(registry: MetadataRegistry, connectorId: string): ChartOption[] {
+  const connector = connectorRecord(registry, connectorId)
+  if (!connector) return []
+  const instruments: string[] = []
+  for (const capability of connector.capabilities) for (const instrument of capability.instruments) if (!instruments.includes(instrument)) instruments.push(instrument)
+  return instruments.map((instrument) => {
+    const label = instrumentLabel(instrument, connector.id)
+    const toolSupported = CANDLESTICK_CHART_SUPPORTED_DATA.some((capability) => capability.dataType === 'candles' && capability.instruments.includes(instrument))
+    if (!toolSupported) return { value: instrument, label, disabled: true, reason: `Candlestick Chart does not support ${label}.` }
+    const supplied = connector.capabilities.some((capability) => capability.dataType === 'candles' && capability.instruments.includes(instrument))
+    return supplied ? { value: instrument, label, disabled: false } : { value: instrument, label, disabled: true, reason: `Connector "${connector.displayName}" does not supply Candles for ${instrument}.` }
+  })
+}
 /** Builds one indicator layer with parameter defaults, a unique id and the next pane order. */
 export function createIndicatorLayer(layers: readonly ChartLayerSeries[], indicator: Indicator): ChartLayerSeries {
   const moduleId = indicator.identity.id, paneOrder = layers.reduce((max, layer) => layer.attachment.placement === 'pane' ? Math.max(max, layer.attachment.paneOrder ?? 0) : max, 0) + 1
