@@ -43,8 +43,9 @@ The tracked workflow is [`.github/workflows/pr-preview.yml`](../../../.github/wo
 - On `closed` with `merged == true`, the workflow removes only `pr-<number>/` in the preview
   repository and records the cleanup in the PR description and marker comment. A PR closed without
   merging keeps its preview until the user explicitly requests cleanup.
-- `workflow_dispatch` with `pr_number` publishes the current head of an open same-repository PR; it
-  is the manual rollout path for existing PRs and retries.
+- `workflow_dispatch` takes `pr_number` and `operation`: `publish` updates the current head of an
+  open same-repository PR; `cleanup` retires the preview path of an already merged PR for rollout
+  recovery. Both use the same scoped preview-repository mechanism.
 - Runs are serialized per PR (canceling only superseded work for that PR); cross-PR preview
   repository writes retry with a rebase. The workflow does not run on a schedule, timer or external
   webhook. Fork PRs are skipped because they do not receive repository secrets.

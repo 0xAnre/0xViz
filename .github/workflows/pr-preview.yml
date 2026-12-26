@@ -6,9 +6,17 @@ on:
   workflow_dispatch:
     inputs:
       pr_number:
-        description: Open same-repository pull request number to publish a preview for
+        description: Same-repository pull request number
         required: true
         type: string
+      operation:
+        description: Publish a preview for an open PR, or retire a merged PR preview
+        required: true
+        default: publish
+        type: choice
+        options:
+          - publish
+          - cleanup
 
 permissions:
   contents: read
@@ -16,7 +24,7 @@ permissions:
   pull-requests: write
 
 concurrency:
-  group: 0xviz-pr-preview-${{ github.event.pull_request.number || inputs.pr_number || github.run_id }}
+  group: 0xviz-pr-preview-${{ github.event.pull_request.number || inputs.pr_number || github.run_id }}-${{ inputs.operation || 'auto' }}
   cancel-in-progress: true
 
 env:
@@ -44,6 +52,7 @@ jobs:
           EVENT_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           EVENT_MERGED: ${{ github.event.pull_request.merged }}
           INPUT_PR_NUMBER: ${{ inputs.pr_number }}
+          INPUT_OPERATION: ${{ inputs.operation }}
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
@@ -53,17 +62,33 @@ jobs:
             esac
             PR_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}")
             STATE=$(printf '%s' "$PR_JSON" | jq -r '.state')
+            MERGED_AT=$(printf '%s' "$PR_JSON" | jq -r '.merged_at')
             HEAD_SHA=$(printf '%s' "$PR_JSON" | jq -r '.head.sha')
             HEAD_REPO=$(printf '%s' "$PR_JSON" | jq -r '.head.repo.full_name')
-            if [ "$STATE" != "open" ]; then
-              echo "::error::PR #${PR_NUMBER} is not open"
-              exit 1
-            fi
             if [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
               echo "::error::PR #${PR_NUMBER} is from a fork; this preview workflow supports same-repository branches only"
               exit 1
             fi
-            ACTION=publish
+            case "$INPUT_OPERATION" in
+              publish)
+                if [ "$STATE" != "open" ]; then
+                  echo "::error::PR #${PR_NUMBER} is not open"
+                  exit 1
+                fi
+                ACTION=publish
+                ;;
+              cleanup)
+                if [ "$STATE" != "closed" ] || [ "$MERGED_AT" = "null" ] || [ -z "$MERGED_AT" ]; then
+                  echo "::error::PR #${PR_NUMBER} is not a merged pull request"
+                  exit 1
+                fi
+                ACTION=cleanup
+                ;;
+              *)
+                echo "::error::Unsupported operation: ${INPUT_OPERATION}"
+                exit 1
+                ;;
+            esac
           else
             PR_NUMBER="$EVENT_PR_NUMBER"
             HEAD_SHA="$EVENT_HEAD_SHA"
