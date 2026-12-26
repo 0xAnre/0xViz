@@ -20,8 +20,8 @@ export function CompatibilityWarning({ report }: CompatibilityWarningProps) {
   if (report.compatible || report.issues.length === 0) return null
   const summary = summarizeCompatibilityReport(report)
   return (
-    <div role="status" data-compatibility-warning="" data-compatibility-summary={summary} className="mb-1.5 flex gap-1.5 rounded-md bg-muted p-1.5 text-xs ring-1 ring-destructive/40">
-      <TriangleAlertIcon className="mt-0.5 size-3 shrink-0 text-destructive" aria-hidden="true" />
+    <div role="status" data-compatibility-warning="" data-compatibility-summary={summary} className="mb-1.5 flex gap-2 rounded-md border border-destructive/30 bg-destructive/10 p-2 text-xs/relaxed">
+      <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0 text-destructive" aria-hidden="true" />
       <div className="min-w-0 space-y-1">
         <p className="font-medium text-destructive">{summary}</p>
         <ul className="min-w-0 space-y-1">

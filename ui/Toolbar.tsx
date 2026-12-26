@@ -1,8 +1,10 @@
 import { BlocksIcon, BookOpenIcon, LibraryIcon, PaintbrushIcon, PlusIcon, Share2Icon, TriangleAlertIcon } from 'lucide-react'
-import { createContext, useContext, type ReactNode } from 'react'
+import { createContext, useContext, useState, type ReactNode } from 'react'
 import { appendToolContainer } from '@/canvas/Canvas'
 import { HOSTED_TOOLS } from '@/container/Container'
 import type { Tool } from '@/contracts/index.ts'
+import { appearanceController } from '@/ui/appearance'
+import { AppearanceDialog } from '@/ui/appearance/AppearanceControls'
 import { Button } from '@/ui/primitives/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuTrigger } from '@/ui/primitives/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ui/primitives/tooltip'
@@ -11,10 +13,14 @@ import { ScreenNavigation, WorkspaceHeaderControls } from '@/ui/workspace-naviga
 
 const PANEL_ICONS: Record<ShellPanel, typeof BookOpenIcon> = {
   library: LibraryIcon,
-  appearance: PaintbrushIcon,
   sharing: Share2Icon,
   compatibility: TriangleAlertIcon,
 }
+
+/** Stable focus-return target for the Appearance dialog; mirrors 0xDeck's header Appearance control. */
+const APPEARANCE_TRIGGER_ID = 'header-appearance'
+/** Toolbar entry order; Appearance opens its own header dropdown and dialog, not a left shell drawer. */
+const TOOLBAR_PANEL_IDS = ['library', 'appearance', 'sharing', 'compatibility'] as const
 
 /** Header slot for app-level controls (the Capabilities catalog toggle) rendered inside the toolbar group. */
 export const ToolbarExtrasContext = createContext<ReactNode>(null)
@@ -23,6 +29,7 @@ export const ToolbarExtrasContext = createContext<ReactNode>(null)
 export function Toolbar() {
   const shell = useContext(ShellContext)
   const extras = useContext(ToolbarExtrasContext)
+  const [appearanceOpen, setAppearanceOpen] = useState(false)
   const screen = shell ? shell.controller.activeWorkspace.screens[shell.controller.activeScreenIndex] : undefined
   const addWidget = (tool: Tool) => {
     if (!shell || !screen) return
@@ -71,10 +78,33 @@ export function Toolbar() {
                 </DropdownMenuContent>
               </DropdownMenu>
               <nav aria-label="Workspace panels" data-shell-toolbar="" className="flex items-center gap-1">
-                {SHELL_PANELS.map(({ id, label }) => {
-                  const active = shell.panel === id
-                  const Icon = PANEL_ICONS[id]
-                  const text = id === 'compatibility' && shell.incompatibleCount > 0 ? `${label} (${shell.incompatibleCount})` : label
+                {TOOLBAR_PANEL_IDS.map((id) => {
+                  if (id === 'appearance') {
+                    return (
+                      <DropdownMenu key={id}>
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <DropdownMenuTrigger asChild>
+                              <Button id={APPEARANCE_TRIGGER_ID} type="button" variant="outline" size="icon-sm" data-shell-toggle="appearance" aria-label="Appearance">
+                                <PaintbrushIcon aria-hidden="true" />
+                              </Button>
+                            </DropdownMenuTrigger>
+                          </TooltipTrigger>
+                          <TooltipContent>Appearance</TooltipContent>
+                        </Tooltip>
+                        <DropdownMenuContent align="end" className="min-w-40">
+                          <DropdownMenuGroup>
+                            <DropdownMenuItem onSelect={() => setAppearanceOpen(true)}>Appearance settings</DropdownMenuItem>
+                          </DropdownMenuGroup>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    )
+                  }
+                  const panel = SHELL_PANELS.find((entry) => entry.id === id)
+                  if (!panel) return null
+                  const active = shell.panel === panel.id
+                  const Icon = PANEL_ICONS[panel.id]
+                  const text = id === 'compatibility' && shell.incompatibleCount > 0 ? `${panel.label} (${shell.incompatibleCount})` : panel.label
                   return (
                     <Tooltip key={id}>
                       <TooltipTrigger asChild>
@@ -87,6 +117,7 @@ export function Toolbar() {
                   )
                 })}
               </nav>
+              <AppearanceDialog open={appearanceOpen} onOpenChange={setAppearanceOpen} tools={shell.toolChoices} widgets={shell.widgetChoices} controller={appearanceController} returnFocusId={APPEARANCE_TRIGGER_ID} />
             </>
           )}
           {extras}

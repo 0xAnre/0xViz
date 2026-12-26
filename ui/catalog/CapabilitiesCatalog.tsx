@@ -2,11 +2,12 @@ import { XIcon } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import type { DataType, ModuleType } from '../../contracts/index.ts'
 import { filterCatalog, formatCapability, MODULE_TYPE_LABELS, type CatalogEntry } from './catalog.ts'
+import { Button } from '@/ui/primitives/button'
+import { HeaderSelect } from '@/ui/primitives/header-select'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/ui/primitives/tooltip'
 
 const MODULE_TYPES: readonly ModuleType[] = ['tool', 'connector', 'indicator', 'drawing-tool']
 const DATA_TYPE_LABELS: Record<DataType, string> = { trades: 'Trades', candles: 'Candles' }
-const SELECT_CLASS = 'w-full rounded-md border border-input bg-secondary px-2 py-1 text-secondary-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring'
-const CLOSE_CLASS = 'inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring'
 
 export interface CapabilitiesCatalogProps {
   entries: readonly CatalogEntry[]
@@ -19,14 +20,14 @@ function CatalogCard({ entry }: { entry: CatalogEntry }) {
     : entry.type === 'connector' ? 'Available data types' : 'Data types'
   return (
     <li data-catalog-entry={entry.id} data-module-type={entry.type}>
-      <article aria-labelledby={headingId} className="flex flex-col gap-1.5 rounded-lg bg-background p-2 ring-1 ring-foreground/10">
+      <article aria-labelledby={headingId} className="flex flex-col gap-1.5 border-b border-border pb-2 last:border-b-0">
         <div className="flex items-baseline justify-between gap-2">
-          <h3 id={headingId} className="min-w-0 truncate font-semibold">{entry.displayName}</h3>
-          <span data-catalog-type="" className="shrink-0 rounded-sm bg-muted px-1.5 py-0.5 text-[0.65rem] uppercase tracking-wide text-muted-foreground">{MODULE_TYPE_LABELS[entry.type]}</span>
+          <h3 id={headingId} className="min-w-0 truncate text-xs font-semibold">{entry.displayName}</h3>
+          <span data-catalog-type="" className="shrink-0 rounded-sm bg-muted px-1.5 py-0.5 text-xs uppercase tracking-wide text-muted-foreground">{MODULE_TYPE_LABELS[entry.type]}</span>
         </div>
         <dl className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5">
           <dt className="text-muted-foreground">ID</dt>
-          <dd className="break-all font-mono text-[0.7rem]">{entry.id}</dd>
+          <dd className="break-all font-mono text-xs">{entry.id}</dd>
           <dt className="text-muted-foreground">Version</dt>
           <dd>{entry.version}</dd>
           <dt className="text-muted-foreground">Author</dt>
@@ -38,7 +39,7 @@ function CatalogCard({ entry }: { entry: CatalogEntry }) {
             {entry.capabilities.length > 0 ? (
               <ul className="flex flex-wrap gap-1">
                 {entry.capabilities.map((capability, index) => (
-                  <li key={`${formatCapability(capability)}-${index}`} data-catalog-capability="" className="rounded-sm bg-muted px-1 py-0.5 font-mono text-[0.7rem] text-foreground">{formatCapability(capability)}</li>
+                  <li key={`${formatCapability(capability)}-${index}`} data-catalog-capability="" className="rounded-sm bg-muted px-1 py-0.5 font-mono text-xs text-foreground">{formatCapability(capability)}</li>
                 ))}
               </ul>
             ) : 'None declared'}
@@ -72,31 +73,30 @@ export function CapabilitiesCatalog({ entries, onClose }: CapabilitiesCatalogPro
     <section aria-label="Capabilities catalog" data-capabilities-catalog="" className="flex h-full min-h-0 flex-col gap-3 bg-card p-3 text-xs/relaxed text-card-foreground">
       <header className="flex items-start justify-between gap-2 border-b border-border pb-2">
         <div className="min-w-0">
-          <h2 className="text-sm font-semibold">Capabilities catalog</h2>
+          <h2 className="text-xs font-semibold">Capabilities catalog</h2>
           <p className="text-muted-foreground">Installed modules from registry metadata. Read-only; no module code is loaded.</p>
         </div>
         {onClose && (
-          <button type="button" onClick={onClose} aria-label="Close capabilities catalog" className={CLOSE_CLASS}>
-            <XIcon className="size-3.5" aria-hidden="true" />
-          </button>
+          <TooltipProvider delayDuration={0}>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button type="button" variant="ghost" size="icon-sm" onClick={onClose} aria-label="Close capabilities catalog"><XIcon aria-hidden="true" /></Button>
+              </TooltipTrigger>
+              <TooltipContent>Close</TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
         )}
       </header>
       <div className="grid grid-cols-2 gap-2">
-        <label className="flex flex-col gap-1 text-muted-foreground">
-          Module type
-          <select data-catalog-filter="type" value={typeFilter} onChange={(event) => setTypeFilter(event.target.value as ModuleType | 'all')} className={SELECT_CLASS}>
-            <option value="all">All types</option>
-            {MODULE_TYPES.map((type) => <option key={type} value={type}>{MODULE_TYPE_LABELS[type]}</option>)}
-          </select>
-        </label>
+        <div data-catalog-filter="type" className="flex flex-col gap-1 text-xs text-muted-foreground">
+          <span>Module type</span>
+          <HeaderSelect id="catalog-filter-type" aria-label="Module type" value={typeFilter} placeholder="All types" options={[{ value: 'all', label: 'All types' }, ...MODULE_TYPES.map((type) => ({ value: type, label: MODULE_TYPE_LABELS[type] }))]} onValueChange={(next) => setTypeFilter(next as ModuleType | 'all')} className="w-full" />
+        </div>
         {dataTypes.length > 0 && (
-          <label className="flex flex-col gap-1 text-muted-foreground">
-            Data type
-            <select data-catalog-filter="data-type" value={dataTypeFilter} onChange={(event) => setDataTypeFilter(event.target.value as DataType | 'all')} className={SELECT_CLASS}>
-              <option value="all">All data types</option>
-              {dataTypes.map((dataType) => <option key={dataType} value={dataType}>{DATA_TYPE_LABELS[dataType] ?? dataType}</option>)}
-            </select>
-          </label>
+          <div data-catalog-filter="data-type" className="flex flex-col gap-1 text-xs text-muted-foreground">
+            <span>Data type</span>
+            <HeaderSelect id="catalog-filter-data-type" aria-label="Data type" value={dataTypeFilter} placeholder="All data types" options={[{ value: 'all', label: 'All data types' }, ...dataTypes.map((dataType) => ({ value: dataType, label: DATA_TYPE_LABELS[dataType] ?? dataType }))]} onValueChange={(next) => setDataTypeFilter(next as DataType | 'all')} className="w-full" />
+          </div>
         )}
       </div>
       <p role="status" data-catalog-count="" className="text-muted-foreground">{`${visible.length} of ${entries.length} modules`}</p>
