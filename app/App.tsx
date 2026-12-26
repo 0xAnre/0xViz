@@ -1,30 +1,33 @@
+import { BookOpenIcon } from 'lucide-react'
 import { useState } from 'react'
-import { Toolbar } from '@/ui/Toolbar'
-import { ShellCanvas as Canvas, ShellProvider } from '@/ui/shell'
-import { CapabilitiesCatalog } from '@/ui/catalog/CapabilitiesCatalog'
 import { listCatalog } from '@/ui/catalog/catalog'
+import { CapabilitiesCatalog } from '@/ui/catalog/CapabilitiesCatalog'
+import { Button } from '@/ui/primitives/button'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/ui/primitives/tooltip'
+import { ShellCanvas as Canvas, ShellProvider } from '@/ui/shell'
+import { Toolbar, ToolbarExtrasContext } from '@/ui/Toolbar'
 import { moduleRegistry } from './modules'
 
 export default function App() {
   const [catalogOpen, setCatalogOpen] = useState(false)
   const [catalog] = useState(() => listCatalog(moduleRegistry))
+  const catalogToggle = (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button type="button" data-catalog-toggle="" variant={catalogOpen ? 'secondary' : 'outline'} size="icon-sm" aria-label="Capabilities" aria-expanded={catalogOpen} aria-controls="capabilities-catalog" onClick={() => setCatalogOpen((open) => !open)}>
+          <BookOpenIcon aria-hidden="true" />
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>Capabilities</TooltipContent>
+    </Tooltip>
+  )
 
   return (
     <ShellProvider>
       <div className="flex h-screen min-h-screen flex-col bg-background text-foreground">
-        <div className="flex items-center gap-2 pr-3">
-          <div className="min-w-0 flex-1"><Toolbar /></div>
-          <button
-            type="button"
-            data-catalog-toggle=""
-            className="shrink-0 rounded-md bg-secondary px-2.5 py-1 text-xs font-medium text-secondary-foreground ring-1 ring-border hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-            aria-expanded={catalogOpen}
-            aria-controls="capabilities-catalog"
-            onClick={() => setCatalogOpen((open) => !open)}
-          >
-            {catalogOpen ? 'Hide catalog' : 'Capabilities'}
-          </button>
-        </div>
+        <ToolbarExtrasContext.Provider value={catalogToggle}>
+          <Toolbar />
+        </ToolbarExtrasContext.Provider>
         <main className="flex min-h-0 flex-1">
           <div className="min-w-0 flex-1"><Canvas /></div>
           {catalogOpen && (
