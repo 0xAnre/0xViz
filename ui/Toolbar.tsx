@@ -1,8 +1,9 @@
-import { BlocksIcon, BookOpenIcon, LibraryIcon, PaintbrushIcon, PlusIcon, Share2Icon, TriangleAlertIcon } from 'lucide-react'
+import { BlocksIcon, BookOpenIcon, InfoIcon, LibraryIcon, PaintbrushIcon, PlusIcon, Share2Icon, TriangleAlertIcon } from 'lucide-react'
 import { createContext, useContext, useState, type ReactNode } from 'react'
 import { appendToolContainer } from '@/canvas/Canvas'
 import { HOSTED_TOOLS } from '@/container/Container'
 import type { Tool } from '@/contracts/index.ts'
+import { ABOUT_TRIGGER_ID, AboutDialog } from '@/ui/about/AboutDialog'
 import { appearanceController } from '@/ui/appearance'
 import { AppearanceDialog } from '@/ui/appearance/AppearanceControls'
 import { Button } from '@/ui/primitives/button'
@@ -30,6 +31,7 @@ export function Toolbar() {
   const shell = useContext(ShellContext)
   const extras = useContext(ToolbarExtrasContext)
   const [appearanceOpen, setAppearanceOpen] = useState(false)
+  const [aboutOpen, setAboutOpen] = useState(false)
   const screen = shell ? shell.controller.activeWorkspace.screens[shell.controller.activeScreenIndex] : undefined
   const addWidget = (tool: Tool) => {
     if (!shell || !screen) return
@@ -117,6 +119,15 @@ export function Toolbar() {
                   )
                 })}
               </nav>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button id={ABOUT_TRIGGER_ID} type="button" variant="outline" size="icon-sm" aria-label="About 0xViz" aria-haspopup="dialog" aria-expanded={aboutOpen} data-shell-about="" onClick={() => setAboutOpen(true)}>
+                    <InfoIcon aria-hidden="true" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>About</TooltipContent>
+              </Tooltip>
+              <AboutDialog open={aboutOpen} onOpenChange={setAboutOpen} returnFocusId={ABOUT_TRIGGER_ID} />
               <AppearanceDialog open={appearanceOpen} onOpenChange={setAppearanceOpen} tools={shell.toolChoices} widgets={shell.widgetChoices} controller={appearanceController} returnFocusId={APPEARANCE_TRIGGER_ID} />
             </>
           )}
