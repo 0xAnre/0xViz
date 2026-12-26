@@ -136,9 +136,13 @@ check(toolSource.includes('position="popper"') && toolSource.includes('[&>[data-
 check(toolSource.includes('<KpiCard variant="plain"') && !toolSource.includes('text-[0.6rem]'), 'KPI Card renders a flat plain body and readable 12px status footer inside Container')
 const controlsRow = toolSource.match(/data-kpi-card-controls=""[^>]*className="([^"]*)"/)?.[1] ?? ''
 const menuTriggerClass = toolSource.match(/MENU_TRIGGER_CLASS = '([^']*)'/)?.[1] ?? ''
+const kpiDragArea = toolSource.match(/data-widget-drag-area=""[^>]*className="([^"]*)"/)?.[1] ?? ''
 const triggerWidths = [...toolSource.matchAll(/className="w-\[([0-9.]+)rem\]"/g)].map((match) => Number(match[1]))
 check(toolSource.includes('defaultSize: { w: 6, h: 4 }'), 'KPI Card default size restores its 0xDeck 6×4 counterpart')
 check(controlsRow.includes('flex-nowrap') && controlsRow.includes('overflow-x-auto') && !controlsRow.includes('flex-wrap') && !toolSource.includes('scrollbar') && triggerWidths.length === 5 && triggerWidths.every((width) => width > 0 && width <= 6.5) && menuTriggerClass.includes('shrink-0') && toolSource.includes('<SelectValue'), 'KPI Card header controls stay on one fixed-width scrollable row without wrapping or collapsing to icons')
+check(!controlsRow.includes('flex-1') && controlsRow.includes('min-w-0') && controlsRow.includes('shrink'), 'KPI Card control row shrinks instead of consuming the reserved header drag area')
+check(kpiDragArea.includes('min-w-6') && kpiDragArea.includes('flex-1') && kpiDragArea.includes('self-stretch') && kpiDragArea.includes('cursor-grab') && kpiDragArea.includes('active:cursor-grabbing') && /data-widget-drag-area="" aria-hidden="true"/.test(toolSource) && !/data-widget-drag-area=""[^>]*(?:role=|tabindex=|title=|aria-label=)/.test(toolSource), 'KPI Card reserves a non-interactive flexible grab area after its controls without misleading accessibility semantics')
+check(toolSource.indexOf('data-kpi-card-controls=""') < toolSource.indexOf('data-widget-drag-area=""') && /<\/div>\s*<span data-widget-drag-area=""[\s\S]*?<\/>/.test(toolSource.slice(toolSource.indexOf('export function KpiCardHeader'), toolSource.indexOf('/** Tool Body:'))), 'KPI Card Header returns controls first followed by the drag area before the Container close button')
 check(!toolSource.includes('Math.random') && !toolSource.includes('demo'), 'KPI Card Tool ships no synthetic product data')
 const modelSource = readFileSync(new URL('./kpiCardModel.ts', import.meta.url), 'utf8')
 check(!/\b(?:connectors|engine)\//.test(modelSource) && !toolSource.includes("from 'ccxt"), 'KPI Card model stays pure and free of CCXT')
@@ -218,6 +222,9 @@ try {
   same(currentRemount(), clearConnector, 'cleared KPI state stays cleared after same-ID reload remount')
   const html = renderToStaticMarkup(createElement(Container, { id: 'ds3-kpi-preset', title: BTC_PRICE_CARD_PRESET.container.title, widget: { ...presetWidget, containerId: 'ds3-kpi-preset' }, onClose: () => {} }))
   const selectedLabel = (markup: string, menu: string): string | undefined => markup.match(new RegExp(`data-kpi-menu="${menu}"[^>]*><span[^>]*>([^<]*)</span>`))?.[1]
+  const kpiHeaderHtml = html.match(/<header[\s\S]*?<\/header>/)?.[0] ?? ''
+  check(kpiHeaderHtml.includes('container-drag-handle') && kpiHeaderHtml.indexOf('data-kpi-card-controls=""') < kpiHeaderHtml.indexOf('data-widget-drag-area=""') && kpiHeaderHtml.indexOf('data-widget-drag-area=""') < kpiHeaderHtml.indexOf('container-close') && kpiHeaderHtml.includes(`aria-label="Close ${BTC_PRICE_CARD_PRESET.container.title}"`), 'hosted KPI Header keeps controls, reserved drag area and accessible close button in Container drag-handle order')
+  check(/data-widget-drag-area="" aria-hidden="true"/.test(kpiHeaderHtml) && !/data-widget-drag-area=""[^>]*(?:role=|tabindex=|title=|aria-label=)/.test(kpiHeaderHtml), 'hosted KPI drag area stays non-interactive with no misleading label or role')
   const expectedLabels: readonly [string, string][] = [['connector', 'Binance USD-M'], ['instrument', 'BTCUSDT USD-M perpetual'], ['data-type', 'Trades'], ['value', LAST_PRICE_LABEL], ['variant', 'Line']]
   check(html.includes('data-kpi-instrument="BTCUSDT"') && html.includes('data-kpi-variant="line"') && expectedLabels.every(([menu, label]) => selectedLabel(html, menu) === label), 'hosted KPI Header F0 Select controls and Body restore the BTC Price Card preset selections')
   const blankHtml = renderToStaticMarkup(createElement(Container, { id: 'ds3-kpi-blank', title: 'KPI Card', onClose: () => {} }))
