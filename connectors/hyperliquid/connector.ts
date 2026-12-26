@@ -1,5 +1,6 @@
 import type { AccountFill, AccountFillsCapability, AccountFillsConnector, AccountFillsListener, AccountFillsSubscription, Candle, CandlesListener, CandlesSubscription, DataCapability, ModuleIdentity, OrderBook, OrderBookCapability, OrderBookLevel, OrderBookListener, OrderBookSubscription, Timeframe, Trade, TradesListener, TradesSubscription } from '../../contracts/index.ts'
 import { ACCOUNT_FILLS_INSTRUMENT, normalisePublicWalletAddress, TIMEFRAMES } from '../../contracts/index.ts'
+import { normaliseAccountFillsRange, type AccountFillsRange } from '../../contracts/accountFills.ts'
 import { createCcxtLazyLoader } from '../shared/ccxtLoader.ts'
 /** Hyperliquid connector identity; mirrors the static registry metadata record. */
 export const HYPERLIQUID_IDENTITY: ModuleIdentity = { id: 'hyperliquid', displayName: 'Hyperliquid', version: '0.1.0', author: '0xViz' }
@@ -19,7 +20,7 @@ const VENUE = 'hyperliquid', INSTRUMENT = ACCOUNT_FILLS_INSTRUMENT, MARKET_INSTR
  * Fills. The module is lazy-loaded only on first use (no eager CCXT import). Liquidations and Open
  * Interest/Funding Rate are excluded from this release (recorded on #68).
  */
-export interface HyperliquidAccountFillsExchange { watchMyTrades(symbol?: string, since?: number, limit?: number, params?: Record<string, unknown>): Promise<readonly unknown[]>; unWatchMyTrades?(symbol?: string, params?: Record<string, unknown>): Promise<unknown>; close?(): Promise<unknown> | unknown }
+export interface HyperliquidAccountFillsExchange { watchMyTrades(symbol?: string, since?: number, limit?: number, params?: Record<string, unknown>): Promise<readonly unknown[]>; fetchMyTrades?(symbol?: string, since?: number, limit?: number, params?: Record<string, unknown>): Promise<readonly unknown[]>; unWatchMyTrades?(symbol?: string, params?: Record<string, unknown>): Promise<unknown>; close?(): Promise<unknown> | unknown }
 export interface HyperliquidMarketExchange {
   watchTrades(symbol: string): Promise<readonly unknown[]>
   unWatchTrades?(symbol: string): Promise<unknown>
@@ -47,6 +48,8 @@ export interface HyperliquidConnector extends AccountFillsConnector {
   subscribeOrderBook(instrument: string, listener: OrderBookListener): OrderBookSubscription
 }
 const UNWATCH_TIMEOUT_MS = 1000
+/** Upstream userFillsByTime response cap per page and bounded history page budget. */
+const FILL_HISTORY_PAGE_SIZE = 2000, MAX_FILL_HISTORY_PAGES = 5
 const TIMEFRAME_MS: Readonly<Record<Timeframe, number>> = { '1m': 60_000, '5m': 300_000, '15m': 900_000, '30m': 1_800_000, '1h': 3_600_000, '2h': 7_200_000, '4h': 14_400_000, '1d': 86_400_000, '1w': 604_800_000 }
 const defaultReconnectDelayMs = (attempt: number): number => Math.min(30_000, 1000 * 2 ** Math.min(attempt, 5))
 const positiveNumber = (value: unknown): number | null => { if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? value : null; if (typeof value !== 'string' || value.trim() === '') return null; const parsed = Number(value); return Number.isFinite(parsed) && parsed > 0 ? parsed : null }
@@ -216,6 +219,41 @@ export function createHyperliquidConnector(options: HyperliquidConnectorOptions 
         stop: (client) => client.unWatchOrderBook?.(CCXT_SYMBOL),
         notifyError: (error) => notifyListenerError(listener, error),
       })
+    },
+    async fetchAccountFillsHistory(instrument: string, address: string, range: AccountFillsRange): Promise<readonly AccountFill[]> {
+      if (instrument !== INSTRUMENT) throw new Error(`Unsupported instrument "${instrument}" for ${HYPERLIQUID_IDENTITY.id}.`)
+      const tracked = normalisePublicWalletAddress(address), window = normaliseAccountFillsRange(range)
+      if (tracked === null) throw new Error(`Invalid public wallet address for ${HYPERLIQUID_IDENTITY.id}; read-only public addresses only.`)
+      if (window === null) throw new Error(`Invalid Account Fills history range for ${HYPERLIQUID_IDENTITY.id}.`)
+      const client = await createExchange(tracked), byTradeId = new Map<string, AccountFill>()
+      try {
+        // CCXT fetchMyTrades with since+until uses the public userFillsByTime window, which has no coin
+        // filter: the server caps one page at 2000 fills across all coins and CCXT filters the requested
+        // symbol client-side afterwards. The page is therefore requested without a symbol so page
+        // fullness and cursor progress come from the unfiltered rows (a BTC-only page can legitimately
+        // hold fewer than 2000 rows, and a full all-coin page can hold no BTC rows); each page advances
+        // to the newest raw fill time (inclusive, identity dedupe removes repeats) within the bounded
+        // page budget, while normaliseHyperliquidAccountFill keeps the BTC fills.
+        let cursor = window.startTime
+        for (let page = 0; page < MAX_FILL_HISTORY_PAGES; page += 1) {
+          const fetchPage = client.fetchMyTrades?.bind(client)
+          if (!fetchPage) throw new Error(`CCXT fetchMyTrades is unavailable for ${HYPERLIQUID_IDENTITY.id}.`)
+          const rows = await fetchPage(undefined, cursor, FILL_HISTORY_PAGE_SIZE, { until: window.endTime })
+          if (!Array.isArray(rows)) throw new Error('CCXT fetchMyTrades returned a non-array response.')
+          let newest = cursor
+          for (const raw of rows) {
+            const rawTimestamp = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>).timestamp : undefined
+            if (isTimestamp(rawTimestamp) && rawTimestamp > newest) newest = rawTimestamp
+            const fill = normaliseHyperliquidAccountFill(raw, tracked)
+            const owner = typeof raw === 'object' && raw !== null && typeof (raw as Record<string, unknown>).address === 'string' ? normalisePublicWalletAddress((raw as Record<string, unknown>).address) : null
+            if (fill === null || (owner !== null && owner.toLowerCase() !== tracked.toLowerCase()) || fill.timestamp < window.startTime || fill.timestamp >= window.endTime) continue
+            if (!byTradeId.has(fill.tradeId)) byTradeId.set(fill.tradeId, fill)
+          }
+          if (rows.length < FILL_HISTORY_PAGE_SIZE || newest <= cursor || newest >= window.endTime) break
+          cursor = newest
+        }
+      } finally { try { await client.close?.() } catch { /* teardown is best effort */ } }
+      return [...byTradeId.values()].sort((a, b) => a.timestamp - b.timestamp || a.tradeId.localeCompare(b.tradeId))
     },
     subscribeAccountFills(instrument: string, address: string, listener: AccountFillsListener): AccountFillsSubscription {
       if (instrument !== INSTRUMENT) throw new Error(`Unsupported instrument "${instrument}" for ${HYPERLIQUID_IDENTITY.id}.`)

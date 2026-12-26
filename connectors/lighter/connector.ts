@@ -1,5 +1,6 @@
 import type { AccountFill, AccountFillsCapability, AccountFillsConnector, AccountFillsListener, AccountFillsSubscription, DataCapability, Liquidation, LiquidationCapability, LiquidationsListener, LiquidationsSubscription, LiquidationSide, ModuleIdentity, OrderBook, OrderBookCapability, OrderBookLevel, OrderBookListener, OrderBookSubscription, Trade, TradesListener, TradesSubscription } from '../../contracts/index.ts'
 import { ACCOUNT_FILLS_INSTRUMENT, normalisePublicWalletAddress } from '../../contracts/index.ts'
+import { normaliseAccountFillsRange, type AccountFillsRange } from '../../contracts/accountFills.ts'
 import { createCcxtLazyLoader } from '../shared/ccxtLoader.ts'
 const VENUE = 'lighter', INSTRUMENT = ACCOUNT_FILLS_INSTRUMENT, MARKET_INSTRUMENT = 'BTCUSDT', CCXT_SYMBOL = 'BTC/USDC:USDC'
 /** Lighter connector identity; mirrors the static registry metadata record. */
@@ -13,13 +14,15 @@ export const LIGHTER_AVAILABLE_DATA: readonly DataCapability[] = [{ dataType: 't
  * endpoint. Read-only Account Fills are CCXT-supported, so no native fallback is required; the
  * module is lazy-loaded only on first use (no eager CCXT import).
  */
-export interface LighterAccountFillsExchange { watchMyTrades(symbol?: string, since?: number, limit?: number, params?: Record<string, unknown>): Promise<readonly unknown[]>; unWatchMyTrades?(symbol?: string, params?: Record<string, unknown>): Promise<unknown>; close?(): Promise<unknown> | unknown }
+export interface LighterAccountFillsExchange { watchMyTrades(symbol?: string, since?: number, limit?: number, params?: Record<string, unknown>): Promise<readonly unknown[]>; fetchMyTrades?(symbol?: string, since?: number, limit?: number, params?: Record<string, unknown>): Promise<readonly unknown[]>; unWatchMyTrades?(symbol?: string, params?: Record<string, unknown>): Promise<unknown>; close?(): Promise<unknown> | unknown }
 /** Public market-stream surface of ccxt/pro/lighter.js for the declared BTCUSDT (ccxt BTC/USDC:USDC) perpetual; CCXT declares fetchTrades/watchTrades/fetchOrderBook/watchOrderBook/watchLiquidations, while fetchOHLCV has watchOHLCV=false (candles deferred) and fetchOpenInterest/fetchFundingRate are false. */
 export interface LighterMarketExchange { watchTrades(symbol: string): Promise<readonly unknown[]>; unWatchTrades?(symbol: string): Promise<unknown>; watchOrderBook(symbol: string): Promise<unknown>; unWatchOrderBook?(symbol: string): Promise<unknown>; watchLiquidations(symbol: string): Promise<readonly unknown[]>; unWatchLiquidations?(symbol: string): Promise<unknown>; close?(): Promise<unknown> | unknown }
 /** Lighter connector: declared Trades, Order Book, Liquidations and preserved Account Fills capabilities. */
 export interface LighterConnector extends AccountFillsConnector { readonly orderBookAvailableData: readonly OrderBookCapability[]; readonly liquidationAvailableData: readonly LiquidationCapability[]; subscribeOrderBook(instrument: string, listener: OrderBookListener): OrderBookSubscription; subscribeLiquidations(instrument: string, listener: LiquidationsListener): LiquidationsSubscription }
 export interface LighterConnectorOptions { /** Test seams: CCXT client factories per tracked public address and per public market stream. */ createExchange?: (address: string) => Promise<LighterAccountFillsExchange>; createMarketExchange?: () => Promise<LighterMarketExchange>; reconnectDelayMs?: (attempt: number) => number }
 const defaultReconnectDelayMs = (attempt: number): number => Math.min(30_000, 1000 * 2 ** Math.min(attempt, 5))
+/** Lighter's public /trades page cap is 100; the public per-account history window is ~3000 trades. */
+const LIGHTER_FILL_HISTORY_PAGE_LIMIT = 100, MAX_LIGHTER_FILL_HISTORY_PAGES = 30
 const positiveNumber = (value: unknown): number | null => { if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? value : null; if (typeof value !== 'string' || value.trim() === '') return null; const parsed = Number(value); return Number.isFinite(parsed) && parsed > 0 ? parsed : null }
 const isTimestamp = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 const ccxtTradeId = (value: unknown): string | null => typeof value === 'string' ? (value.length > 0 ? value : null) : typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? String(value) : null
@@ -128,6 +131,38 @@ export function createLighterConnector(options: LighterConnectorOptions = {}): L
       if (instrument !== MARKET_INSTRUMENT) throw new Error(`Unsupported instrument "${instrument}" for ${LIGHTER_IDENTITY.id}.`)
       // CCXT shares the public trade channel for liquidations and has no unWatchLiquidations; fall back to unWatchTrades before close.
       return subscribeMarket(listener, (client) => client.watchLiquidations(CCXT_SYMBOL), (client) => client.unWatchLiquidations?.(CCXT_SYMBOL) ?? client.unWatchTrades?.(CCXT_SYMBOL), (raw) => normaliseBatch(raw, (item) => normaliseLighterLiquidation(item, MARKET_INSTRUMENT)), (target, liquidation) => target.onLiquidation(liquidation))
+    },
+    async fetchAccountFillsHistory(instrument: string, address: string, range: AccountFillsRange): Promise<readonly AccountFill[]> {
+      if (instrument !== INSTRUMENT) throw new Error(`Unsupported instrument "${instrument}" for ${LIGHTER_IDENTITY.id}.`)
+      const tracked = normalisePublicWalletAddress(address), window = normaliseAccountFillsRange(range)
+      if (tracked === null) throw new Error(`Invalid public wallet address for ${LIGHTER_IDENTITY.id}; read-only public addresses only.`)
+      if (window === null) throw new Error(`Invalid Account Fills history range for ${LIGHTER_IDENTITY.id}.`)
+      const client = await createExchange(tracked), byTradeId = new Map<string, AccountFill>()
+      try {
+        // CCXT fetchMyTrades reads the public account trades endpoint as the account derived from the
+        // public wallet address (no auth token or API key). The endpoint pages backwards from `from`
+        // (CCXT until) newest first and CCXT re-sorts rows ascending, carrying next_cursor on the newest
+        // row's info; scan every row and follow the cursor into older pages.
+        let cursor: string | undefined
+        for (let page = 0; page < MAX_LIGHTER_FILL_HISTORY_PAGES; page += 1) {
+          const fetchPage = client.fetchMyTrades?.bind(client)
+          if (!fetchPage) throw new Error(`CCXT fetchMyTrades is unavailable for ${LIGHTER_IDENTITY.id}.`)
+          const rows = await fetchPage(CCXT_SYMBOL, window.startTime, LIGHTER_FILL_HISTORY_PAGE_LIMIT, cursor === undefined ? { until: window.endTime } : { until: window.endTime, cursor })
+          if (!Array.isArray(rows)) throw new Error('CCXT fetchMyTrades returned a non-array response.')
+          let next: string | undefined
+          for (const raw of rows) {
+            const record = typeof raw === 'object' && raw !== null ? (raw as { info?: Record<string, unknown> }).info?.next_cursor : undefined
+            if (typeof record === 'string' && record !== '') next = record
+            const fill = normaliseLighterAccountFill(raw, tracked)
+            const owner = typeof raw === 'object' && raw !== null && typeof (raw as Record<string, unknown>).address === 'string' ? normalisePublicWalletAddress((raw as Record<string, unknown>).address) : null
+            if (fill === null || (owner !== null && owner.toLowerCase() !== tracked.toLowerCase()) || fill.timestamp < window.startTime || fill.timestamp >= window.endTime) continue
+            if (!byTradeId.has(fill.tradeId)) byTradeId.set(fill.tradeId, fill)
+          }
+          if (next === undefined || next === cursor) break
+          cursor = next
+        }
+      } finally { try { await client.close?.() } catch { /* teardown is best effort */ } }
+      return [...byTradeId.values()].sort((a, b) => a.timestamp - b.timestamp || a.tradeId.localeCompare(b.tradeId))
     },
     subscribeAccountFills(instrument: string, address: string, listener: AccountFillsListener): AccountFillsSubscription {
       if (instrument !== INSTRUMENT) throw new Error(`Unsupported instrument "${instrument}" for ${LIGHTER_IDENTITY.id}.`)

@@ -1,7 +1,8 @@
 import type { ISeriesApi, ISeriesMarkersPluginApi, SeriesMarker, Time, UTCTimestamp } from 'lightweight-charts'
 import type { AccountFill, AccountFillSide, AccountFillsSubscription, Candle } from '../../../contracts/index.ts'
 import { ACCOUNT_FILLS_INSTRUMENT, normalisePublicWalletAddress } from '../../../contracts/index.ts'
-import type { AccountFillsEngine, AccountFillsStreamRequest } from '../../../engine/accountFillsEngine.ts'
+import { AccountFillsHistoryUnavailableError, normaliseAccountFillsRange, type AccountFillsRange } from '../../../contracts/accountFills.ts'
+import type { AccountFillsEngine, AccountFillsHistoryRequest, AccountFillsStreamRequest } from '../../../engine/accountFillsEngine.ts'
 import type { StreamSettings } from '../../../engine/index.ts'
 import { TRACKED_WALLET_VENUES, loadWalletSelection, type TrackedWalletSelection } from '../../../workspace/wallets/index.ts'
 import type { ChartLayerSeries } from '../../chart/chartHost.ts'
@@ -37,6 +38,9 @@ export function mapPositionMarkers(fills: readonly AccountFill[], candles: reado
   marks.sort((left, right) => left.time - right.time || left.price - right.price || left.side.localeCompare(right.side) || left.tradeId.localeCompare(right.tradeId))
   return { marks, matched: marks.length, skipped }
 }
+export type PositionMarkersHistoryState = 'idle' | 'loading' | 'live' | 'error' | 'unavailable'
+/** Trade identity for merging historical and live fills: venue, tracked address and venue trade id. */
+export const accountFillIdentity = (fill: AccountFill): string => `${fill.venue}|${fill.address.trim().toLowerCase()}|${fill.tradeId}`
 export const positionMarkerColor = (side: AccountFillSide, theme: PositionMarkersTheme): string => side === 'buy' ? theme.long : theme.short
 export const positionMarkerShape = (side: AccountFillSide): 'arrowUp' | 'arrowDown' => side === 'buy' ? 'arrowUp' : 'arrowDown'
 export type PositionMarkersPlugin = ISeriesMarkersPluginApi<Time>
@@ -67,6 +71,7 @@ export interface PositionMarkersLayer extends ChartLayerSeries { readonly marks:
 export interface PositionMarkersStatus {
   readonly id: string; readonly label: string; readonly source: PositionMarkersSource; readonly status: PositionMarkersLayerState; readonly message?: string
   readonly fillCount: number; readonly markerCount: number; readonly buyCount: number; readonly sellCount: number; readonly skippedCount: number
+  readonly historyStatus: PositionMarkersHistoryState; readonly historyMessage?: string
 }
 export interface PositionMarkersSnapshot { readonly layer: PositionMarkersLayer; readonly status: PositionMarkersStatus }
 export interface PositionMarkersOptions {
@@ -86,10 +91,48 @@ export function createPositionMarkersLayers(options: PositionMarkersOptions): Po
   let wallet = normaliseWallet(options.wallet === undefined ? loadWalletSelection() : options.wallet), invalidWallet = options.wallet !== undefined && options.wallet !== null && wallet === null
   let candles = [...(options.candles ?? [])], fills: AccountFill[] = [], intervalMs = options.intervalMs
   let started = false, visible = true, error: string | undefined, unavailable: string | undefined, subscription: AccountFillsSubscription | undefined
+  const fillKeys = new Set<string>()
+  let historyGeneration = 0, historyKey = '', historyStatus: PositionMarkersHistoryState = 'idle', historyMessage: string | undefined
   const invalidReason = (): string | undefined =>
     !instrument.trim() ? 'Select an instrument for position markers.'
       : !Number.isFinite(intervalMs) || intervalMs <= 0 ? 'Select a valid candle interval for position markers.'
         : wallet === null ? (invalidWallet ? 'Tracked wallet selection must be a read-only public address for a supported venue.' : 'Select a tracked wallet to show position markers.') : undefined
+  const clearFills = (): void => { fills = []; fillKeys.clear() }
+  const trimFills = (): void => { while (fills.length > maxFills) { const removed = fills.shift(); if (removed !== undefined && isValidAccountFill(removed)) fillKeys.delete(accountFillIdentity(removed)) } }
+  /** Half-open UTC ms range spanning the loaded candles plus one interval; invalid or empty candles yield no request. */
+  const historyRange = (): AccountFillsRange | undefined => {
+    if (!Number.isFinite(intervalMs) || intervalMs <= 0) return undefined
+    let first = Number.POSITIVE_INFINITY, last = Number.NEGATIVE_INFINITY
+    for (const candle of candles) { if (!Number.isFinite(candle.openTime)) continue; first = Math.min(first, candle.openTime); last = Math.max(last, candle.openTime) }
+    return Number.isFinite(first) ? normaliseAccountFillsRange({ startTime: Math.max(0, Math.trunc(first)), endTime: Math.trunc(last) + Math.trunc(intervalMs) }) ?? undefined : undefined
+  }
+  /** Fetches historical fills for the loaded candle range; results merge only while the wallet/venue/instrument/interval/range key is current. */
+  const requestHistory = (): void => {
+    const range = started && unavailable === undefined && invalidReason() === undefined ? historyRange() : undefined
+    const key = wallet === null || range === undefined ? '' : JSON.stringify([wallet.venue, wallet.address, instrument, intervalMs, range.startTime, range.endTime])
+    if (key === historyKey) return
+    historyKey = key; historyGeneration += 1; historyMessage = undefined
+    if (key === '' || wallet === null || range === undefined) { historyStatus = 'idle'; return }
+    const request: AccountFillsHistoryRequest = { connectorId: wallet.venue, instrument, address: wallet.address, startTime: range.startTime, endTime: range.endTime }
+    const generation = historyGeneration, expectedAddress = request.address.toLowerCase()
+    historyStatus = 'loading'
+    const settle = (next: PositionMarkersHistoryState, message?: string, incoming?: readonly AccountFill[]): void => {
+      if (generation !== historyGeneration || !started) return
+      if (incoming !== undefined) {
+        for (const fill of [...incoming].sort((a, b) => a.timestamp - b.timestamp)) {
+          if (!isValidAccountFill(fill) || fill.venue !== request.connectorId || fill.symbol !== instrument || fill.address.trim().toLowerCase() !== expectedAddress || fill.timestamp < request.startTime || fill.timestamp >= request.endTime) continue
+          const identity = accountFillIdentity(fill); if (fillKeys.has(identity)) continue
+          fillKeys.add(identity); fills.push(fill)
+        }
+        fills.sort((a, b) => a.timestamp - b.timestamp); trimFills()
+      }
+      historyStatus = next; historyMessage = message; publish()
+    }
+    options.engine.fetchAccountFillsHistory(request).then(
+      (incoming) => settle('live', undefined, incoming),
+      (cause: unknown) => settle(cause instanceof AccountFillsHistoryUnavailableError ? 'unavailable' : 'error', cause instanceof Error && cause.message !== '' ? cause.message : 'Historical account fills failed.'),
+    )
+  }
   const build = (): PositionMarkersSnapshot => {
     const target = wallet === null ? undefined : { venue: wallet.venue, instrument, address: wallet.address }
     const mapping = mapPositionMarkers(fills, candles, intervalMs, target), buyCount = mapping.marks.filter((mark) => mark.side === 'buy').length
@@ -99,12 +142,14 @@ export function createPositionMarkersLayers(options: PositionMarkersOptions): Po
       if (error !== undefined) { status = 'error'; message = error }
       else if (unavailable !== undefined) { status = 'unavailable'; message = unavailable }
       else if (fills.length > 0 && candles.length === 0) { status = 'unavailable'; message = 'No candles loaded to place position markers.' }
-      else if (fills.length > 0) status = 'live'
-      else message = 'Waiting for account fills…'
+      else {
+        if (fills.length > 0) status = 'live'; else message = 'Waiting for account fills…'
+        if ((historyStatus === 'error' || historyStatus === 'unavailable') && historyMessage !== undefined) message = historyMessage
+      }
     }
     const source: PositionMarkersSource = { connectorId: wallet?.venue ?? '', dataType: 'accountFills', instrument, address: wallet?.address ?? '' }
     return {
-      layer, status: { id: POSITION_MARKERS_ID, label: POSITION_MARKERS_NAME, source, status, ...(message === undefined ? {} : { message }), fillCount: fills.length, markerCount: mapping.matched, buyCount, sellCount: mapping.marks.length - buyCount, skippedCount: mapping.skipped },
+      layer, status: { id: POSITION_MARKERS_ID, label: POSITION_MARKERS_NAME, source, status, ...(message === undefined ? {} : { message }), historyStatus, ...(historyMessage === undefined ? {} : { historyMessage }), fillCount: fills.length, markerCount: mapping.matched, buyCount, sellCount: mapping.marks.length - buyCount, skippedCount: mapping.skipped },
     }
   }
   let current = build()
@@ -114,7 +159,7 @@ export function createPositionMarkersLayers(options: PositionMarkersOptions): Po
     if (wallet === null) return
     const request: AccountFillsStreamRequest = { connectorId: wallet.venue, dataType: 'accountFills', instrument, address: wallet.address, ...(options.settings === undefined ? {} : { settings: options.settings }) }
     subscription = options.engine.subscribeAccountFills(request, {
-      onAccountFill: (fill) => { if (!started) return; fills.push(fill); if (fills.length > maxFills) fills.splice(0, fills.length - maxFills); error = undefined; publish() },
+      onAccountFill: (fill) => { if (!started) return; const identity = isValidAccountFill(fill) ? accountFillIdentity(fill) : undefined; if (identity !== undefined) { if (fillKeys.has(identity)) return; fillKeys.add(identity) } fills.push(fill); trimFills(); error = undefined; publish() },
       onError: (cause) => { if (!started) return; error = cause instanceof Error ? cause.message : 'Account Fills stream failed.'; publish() },
     })
   }
@@ -123,24 +168,29 @@ export function createPositionMarkersLayers(options: PositionMarkersOptions): Po
     subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
     start() {
       if (started) return
-      started = true; fills = []; error = undefined; unavailable = invalidReason()
-      publish(); if (unavailable === undefined) openStream()
+      started = true; clearFills(); error = undefined; unavailable = invalidReason()
+      historyGeneration += 1; historyKey = ''; historyStatus = 'idle'; historyMessage = undefined
+      if (unavailable === undefined) { openStream(); requestHistory() }
+      publish()
     },
     stop() {
       if (!started) return
-      started = false; fills = []; error = undefined; unavailable = undefined
+      started = false; clearFills(); error = undefined; unavailable = undefined
+      historyGeneration += 1; historyKey = ''; historyStatus = 'idle'; historyMessage = undefined
       publish(); releaseStream()
     },
-    setCandles(next) { candles = [...next]; publish() },
-    setIntervalMs(next) { intervalMs = next; if (started) unavailable = invalidReason(); publish() },
+    setCandles(next) { candles = [...next]; if (started) requestHistory(); publish() },
+    setIntervalMs(next) { intervalMs = next; if (started) { unavailable = invalidReason(); if (unavailable === undefined) requestHistory() } publish() },
     setWallet(next) {
       const candidate = normaliseWallet(next), invalid = next !== null && candidate === null
       if (candidate === null && !invalid && wallet === null && !invalidWallet) return
       if (candidate !== null && wallet !== null && candidate.venue === wallet.venue && candidate.address === wallet.address) return
       wallet = candidate; invalidWallet = invalid
       if (!started) { unavailable = invalidReason(); publish(); return }
-      error = undefined; fills = []; releaseStream(); unavailable = invalidReason()
-      publish(); if (unavailable === undefined) openStream()
+      error = undefined; clearFills(); releaseStream(); unavailable = invalidReason()
+      historyGeneration += 1; historyKey = ''; historyStatus = 'idle'; historyMessage = undefined
+      if (unavailable === undefined) { openStream(); requestHistory() }
+      publish()
     },
     setVisible(layerId, next) { if (layerId !== POSITION_MARKERS_ID || visible === next) return; visible = next; publish() },
   }

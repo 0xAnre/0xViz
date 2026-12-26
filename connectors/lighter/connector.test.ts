@@ -3,7 +3,7 @@ import type { Liquidation, OrderBook, Trade } from '../../contracts/index.ts'
 import { createLiquidationsEngine, createOrderBookEngine, createTradesEngine } from '../../engine/index.ts'
 import {
   LIGHTER_ACCOUNT_FILLS_DATA, LIGHTER_AVAILABLE_DATA, LIGHTER_IDENTITY, LIGHTER_LIQUIDATIONS_DATA, LIGHTER_ORDER_BOOK_DATA,
-  createLighterConnector, normaliseLighterLiquidation, normaliseLighterOrderBook, normaliseLighterTrade, type LighterMarketExchange,
+  createLighterConnector, normaliseLighterLiquidation, normaliseLighterOrderBook, normaliseLighterTrade, type LighterAccountFillsExchange, type LighterMarketExchange,
 } from './connector.ts'
 
 let checks = 0
@@ -230,5 +230,27 @@ async function engineSharingCheck(): Promise<void> {
   }
 }
 
-await metadataAndNormalisationCheck(); await streamCheck(); await lifecycleCheck(); await selfUnsubscriptionCheck(); await engineSharingCheck()
+async function accountFillsHistoryCheck(): Promise<void> {
+  const reject = async (run: () => Promise<unknown>): Promise<string> => { try { await run(); return 'resolved' } catch (error) { return messageOf(error) } }
+  const ADDRESS = '0x000000000000000000000000000000000000dEaD', start = T0, end = T0 + 5000, offline = createLighterConnector({ createExchange: () => { throw new Error('unexpected network') } })
+  equal(await reject(() => offline.fetchAccountFillsHistory!('ETH', ADDRESS, { startTime: start, endTime: end })), 'Unsupported instrument "ETH" for lighter.', 'Lighter history rejects undeclared instruments before network access')
+  equal(await reject(() => offline.fetchAccountFillsHistory!('BTC', `0x${'1'.repeat(64)}`, { startTime: start, endTime: end })), 'Invalid public wallet address for lighter; read-only public addresses only.', 'Lighter history rejects private keys and malformed addresses before network access')
+  equal(await reject(() => offline.fetchAccountFillsHistory!('BTC', ADDRESS, { startTime: start, endTime: start })), 'Invalid Account Fills history range for lighter.', 'Lighter history rejects reversed or empty ranges before network access')
+  const rawFill = { ...rawTrade, info: undefined }, calls: unknown[][] = [], page1 = [{ ...rawFill, id: 'l2', timestamp: start + 200, info: {} }, { ...rawFill, id: 'l1', timestamp: start + 500, info: { next_cursor: 'c2' } }], page2 = [{ ...rawFill, id: 'l1', timestamp: start + 500 }, { ...rawFill, id: 'l3', timestamp: start + 900, side: 'sell' }, { ...rawFill, id: 'other', timestamp: start + 700, address: `0x${'1'.repeat(40)}` }, { ...rawFill, id: 'early', timestamp: start - 1 }, { ...rawFill, id: 'late', timestamp: end }]
+  const pages: readonly (readonly unknown[])[] = [page1, page2]
+  let closed = 0
+  const client: LighterAccountFillsExchange = { watchMyTrades: () => Promise.resolve([]), fetchMyTrades: (symbol, since, limit, params) => { calls.push([symbol, since, limit, params]); return Promise.resolve(pages[calls.length - 1] ?? []) }, close: () => { closed += 1; return Promise.resolve() } }
+  const connector = createLighterConnector({ createExchange: (address) => { equal(address, ADDRESS, 'Lighter history forwards the trimmed public address to the lazy CCXT client'); return Promise.resolve(client) } })
+  const fills = await connector.fetchAccountFillsHistory!('BTC', ` ${ADDRESS} `, { startTime: start, endTime: end })
+  same(calls, [['BTC/USDC:USDC', start, 100, { until: end }], ['BTC/USDC:USDC', start, 100, { until: end, cursor: 'c2' }]], 'Lighter history requests the public trades page with an exclusive until bound and follows the trade info next_cursor')
+  same([fills.length, fills[0], fills[fills.length - 1]], [3, { timestamp: start + 200, venue: 'lighter', address: ADDRESS, symbol: 'BTC', price: 42_000.5, quantity: 0.25, side: 'buy', tradeId: 'l2' }, { timestamp: start + 900, venue: 'lighter', address: ADDRESS, symbol: 'BTC', price: 42_000.5, quantity: 0.25, side: 'sell', tradeId: 'l3' }], 'Lighter history normalises, sorts, dedupes and drops out-of-range or other-address fills')
+  equal(closed, 1, 'Lighter history closes the lazy client exactly once')
+  const noFetch: LighterAccountFillsExchange = { watchMyTrades: () => Promise.resolve([]) }
+  equal(await reject(() => createLighterConnector({ createExchange: () => Promise.resolve(noFetch) }).fetchAccountFillsHistory!('BTC', ADDRESS, { startTime: start, endTime: end })), 'CCXT fetchMyTrades is unavailable for lighter.', 'Lighter history reports a missing CCXT fetchMyTrades surface')
+  const badResponse: LighterAccountFillsExchange = { watchMyTrades: () => Promise.resolve([]), fetchMyTrades: async () => null as never }
+  equal(await reject(() => createLighterConnector({ createExchange: () => Promise.resolve(badResponse) }).fetchAccountFillsHistory!('BTC', ADDRESS, { startTime: start, endTime: end })), 'CCXT fetchMyTrades returned a non-array response.', 'Lighter history rejects non-array CCXT responses')
+  const failing: LighterAccountFillsExchange = { watchMyTrades: () => Promise.resolve([]), fetchMyTrades: () => Promise.reject(new Error('lighter history down')) }
+  equal(await reject(() => createLighterConnector({ createExchange: () => Promise.resolve(failing) }).fetchAccountFillsHistory!('BTC', ADDRESS, { startTime: start, endTime: end })), 'lighter history down', 'Lighter history propagates upstream failures')
+}
+await metadataAndNormalisationCheck(); await streamCheck(); await lifecycleCheck(); await selfUnsubscriptionCheck(); await engineSharingCheck(); await accountFillsHistoryCheck()
 console.log(`PASS: lighter connector checks (${checks} assertions)`)
