@@ -69,3 +69,54 @@ export function editDrawingHandle(drawings: readonly Drawing[], tools: readonly 
   if (!drawing || !tool || drawing.locked) return drawings
   return drawings.map((item) => (item.id === drawingId ? tool.edit(item, handleId, point) : item))
 }
+/** Animation-frame scheduler used to coalesce vertical price-scale redraws and cancel pending work on cleanup. */
+export interface ChartViewRedrawFrame { request(callback: () => void): number; cancel(handle: number): void }
+/** Minimal chart view surface needed to keep drawing overlays aligned with horizontal and vertical scale changes. */
+export interface ChartViewRedrawTarget {
+  readonly timeScale: {
+    subscribeVisibleLogicalRangeChange(listener: () => void): void
+    unsubscribeVisibleLogicalRangeChange(listener: () => void): void
+    subscribeSizeChange(listener: () => void): void
+    unsubscribeSizeChange(listener: () => void): void
+  }
+  readonly series: {
+    coordinateToPrice(coordinate: number): number | null
+    attachPrimitive(primitive: { updateAllViews(): void }): void
+    detachPrimitive(primitive: { updateAllViews(): void }): void
+  }
+}
+const defaultRedrawFrame: ChartViewRedrawFrame = {
+  request: (callback) => requestAnimationFrame(callback), cancel: (handle) => cancelAnimationFrame(handle),
+}
+/**
+ * Subscribes one drawing-view redraw listener to horizontal range/size changes and to vertical price-scale changes.
+ * Installed lightweight-charts exposes no price-scale subscription: a primitive attached to the candle series is
+ * notified through updateAllViews on price-axis drag, double-click reset, autoscale and scale-range changes. Price-scale
+ * notifications are coalesced into one animation frame by comparing the series price mapping and are released on cleanup.
+ */
+export function subscribeChartViewRedraw(target: ChartViewRedrawTarget, listener: () => void, frame: ChartViewRedrawFrame = defaultRedrawFrame): () => void {
+  const { timeScale, series } = target
+  const scaleKey = (): string => `${series.coordinateToPrice(0) ?? ''}|${series.coordinateToPrice(1) ?? ''}`
+  let previousScaleKey = scaleKey(), frameHandle: number | null = null, released = false
+  const primitive = {
+    updateAllViews(): void {
+      if (released) return
+      const nextKey = scaleKey()
+      if (nextKey === previousScaleKey) return
+      previousScaleKey = nextKey
+      if (frameHandle !== null) return
+      frameHandle = frame.request(() => { frameHandle = null; if (!released) listener() })
+    },
+  }
+  timeScale.subscribeVisibleLogicalRangeChange(listener)
+  timeScale.subscribeSizeChange(listener)
+  series.attachPrimitive(primitive)
+  return () => {
+    if (released) return
+    released = true
+    timeScale.unsubscribeVisibleLogicalRangeChange(listener)
+    timeScale.unsubscribeSizeChange(listener)
+    series.detachPrimitive(primitive)
+    if (frameHandle !== null) { frame.cancel(frameHandle); frameHandle = null }
+  }
+}

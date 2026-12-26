@@ -96,6 +96,13 @@ check(hitTestAnchoredVwap(created, candles, { time: midOutput.series[1].points[2
 check(hitTestAnchoredVwap(created, candles, { time: midOutput.series[2].points[2].time, price: midOutput.series[2].points[2].value }, 0.5), 'geometry hit test selects the lower band')
 check(!hitTestAnchoredVwap(created, candles, { time: midOutput.series[0].points[1].time, price: midOutput.series[0].points[1].value + 100 }, 2), 'geometry hit test rejects points away from line and bands')
 check(!hitTestAnchoredVwap(created, candles, { time: anchorPoint.time - 1, price: midOutput.series[0].points[0].value }, 100), 'geometry hit test rejects points before the anchor')
+const hiddenBandDrawing = { ...created, settings: settings({ showBands: false }) }
+check(hitTestAnchoredVwap(hiddenBandDrawing, candles, { time: midOutput.series[0].points[2].time, price: midOutput.series[0].points[2].value }, 0.5), 'geometry hit test keeps the VWAP line hit-testable when bands are hidden')
+check(!hitTestAnchoredVwap(hiddenBandDrawing, candles, { time: midOutput.series[1].points[2].time, price: midOutput.series[1].points[2].value }, 0.5), 'geometry hit test rejects the hidden upper band')
+check(!hitTestAnchoredVwap(hiddenBandDrawing, candles, { time: midOutput.series[2].points[2].time, price: midOutput.series[2].points[2].value }, 0.5), 'geometry hit test rejects the hidden lower band')
+const singleCandle = [candles[4]], singleOutput = anchoredVwapOutput(created, singleCandle)
+eq(singleOutput.series[0].points.length, 1, 'single positive-volume candle emits one anchored reference point')
+check(!hitTestAnchoredVwap(created, singleCandle, { time: singleOutput.series[0].points[0].time, price: singleOutput.series[0].points[0].value }, 1), 'unrendered single-point anchored output is not hit-testable')
 const themeA = chartColors({ background: '#fdf6e3', foreground: 'oklch(0.27 0.022 55)', mutedForeground: 'oklch(0.47 0.028 60)', up: 'oklch(0.5 0.11 152)', down: 'oklch(0.48 0.185 27.5)', series: ['oklch(0.34 0.04 60)', '#123456', 'oklch(0.55 0.09 50)', 'oklch(0.62 0.11 65)', 'oklch(0.58 0.1 40)'] })
 const themeB = chartColors({ background: '#111111', foreground: '#ffffff', mutedForeground: '#aaaaaa', up: '#00ff00', down: '#ff0000' })
 const styleA = anchoredVwapStyles(created, themeA), styleB = anchoredVwapStyles(created, themeB)

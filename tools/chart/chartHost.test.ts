@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs'
 import type { DrawingTool, Indicator, LayerAttachment, ModuleMetadata } from '../../contracts/index.ts'
 import { chartColors, cssColorToRgb } from '../candlestick/chartModel.ts'
-import { analysisMenuOptions, appendDrawingAnchor, chartMenuAvailability, editDrawingHandle, hitTestDrawings, indicatorDefaultSettings, movePaneLayer, orderedPaneSlots, paneIndexFor, seriesForDescriptor, toAnalysisChartData, type ChartLayerSeries } from './chartHost.ts'
+import { analysisMenuOptions, appendDrawingAnchor, chartMenuAvailability, editDrawingHandle, hitTestDrawings, indicatorDefaultSettings, movePaneLayer, orderedPaneSlots, paneIndexFor, seriesForDescriptor, subscribeChartViewRedraw, toAnalysisChartData, type ChartLayerSeries } from './chartHost.ts'
 import { CHART_ANALYSIS_MODULES } from './analysisModules.ts'
 let checks = 0
 function check(condition: unknown, message: string): asserts condition { if (!condition) throw new Error(`FAIL: ${message}`); checks += 1 }
@@ -44,6 +44,47 @@ const secondAnchor = appendDrawingAnchor(drawingTool, firstAnchor.anchors, { tim
 const drawing = drawingTool.create('line-1', secondAnchor.anchors, drawingTool.defaultSettings); same(hitTestDrawings([drawing], [drawingTool], { time: 1_700_000_000_000, price: 42_001 }, 2), { drawingId: 'line-1' }, 'drawing hit test selects within tolerance')
 eq(hitTestDrawings([drawing], [drawingTool], { time: 1_700_000_000_000, price: 42_100 }, 2), undefined, 'drawing hit test ignores points outside tolerance')
 eq(editDrawingHandle([drawing], [drawingTool], 'line-1', 'point-1', { time: 1_700_000_300_000, price: 42_600 })[0].points[1].price, 42_600, 'handle edit updates drawing geometry through the contract')
+// View redraw subscription: horizontal events pass through, vertical price-scale changes coalesce one frame and cleanup releases everything.
+{
+  let rangeListener: (() => void) | undefined, sizeListener: (() => void) | undefined
+  let attached: { updateAllViews(): void } | undefined, detached: { updateAllViews(): void } | undefined
+  let scaleTop = 100, scaleBottom = 99, redraws = 0
+  const frames: { callbacks: Map<number, () => void>; cancelled: number[]; next: number } = { callbacks: new Map(), cancelled: [], next: 1 }
+  const target = {
+    timeScale: {
+      subscribeVisibleLogicalRangeChange(listener: () => void) { rangeListener = listener },
+      unsubscribeVisibleLogicalRangeChange(listener: () => void) { if (rangeListener === listener) rangeListener = undefined },
+      subscribeSizeChange(listener: () => void) { sizeListener = listener },
+      unsubscribeSizeChange(listener: () => void) { if (sizeListener === listener) sizeListener = undefined },
+    },
+    series: {
+      coordinateToPrice(coordinate: number) { return coordinate === 0 ? scaleTop : scaleBottom },
+      attachPrimitive(primitive: { updateAllViews(): void }) { attached = primitive },
+      detachPrimitive(primitive: { updateAllViews(): void }) { if (attached === primitive) { detached = primitive; attached = undefined } },
+    },
+  }
+  const frame = {
+    request(callback: () => void) { const handle = frames.next++; frames.callbacks.set(handle, callback); return handle },
+    cancel(handle: number) { frames.cancelled.push(handle); frames.callbacks.delete(handle) },
+  }
+  const cleanup = subscribeChartViewRedraw(target, () => { redraws += 1 }, frame)
+  check(attached !== undefined && rangeListener !== undefined && sizeListener !== undefined, 'view redraw subscribes to horizontal range/size and attaches the price-scale primitive')
+  rangeListener?.(); eq(redraws, 1, 'horizontal logical-range listener still redraws directly')
+  sizeListener?.(); eq(redraws, 2, 'time-scale size listener still redraws directly')
+  attached?.updateAllViews(); eq(frames.callbacks.size, 0, 'unchanged vertical price mapping does not schedule a price-scale redraw')
+  scaleTop = 110
+  attached?.updateAllViews(); attached?.updateAllViews()
+  same([frames.callbacks.size, frames.next], [1, 2], 'vertical price-scale changes coalesce into one animation frame')
+  scaleBottom = 90; attached?.updateAllViews(); eq(frames.callbacks.size, 1, 'further scale changes reuse the pending animation frame')
+  const pending = [...frames.callbacks.values()][0]; frames.callbacks.clear(); pending?.(); eq(redraws, 3, 'scheduled price-scale redraw invokes the listener once')
+  scaleTop = 120; attached?.updateAllViews(); const pendingHandle = [...frames.callbacks.keys()][0]
+  check(pendingHandle !== undefined, 'pending price-scale frame exists before cleanup')
+  cleanup()
+  check(rangeListener === undefined && sizeListener === undefined && attached === undefined, 'cleanup unsubscribes horizontal listeners and detaches the price-scale primitive')
+  check(frames.cancelled.includes(pendingHandle ?? -1) && frames.callbacks.size === 0, 'cleanup cancels the pending price-scale animation frame')
+  detached?.updateAllViews(); eq(redraws, 3, 'detached primitive notifications do not redraw after cleanup')
+  cleanup(); check(frames.cancelled.length === 1, 'cleanup is idempotent')
+}
 const themed = chartColors({
   background: '#fdf6e3', foreground: 'oklch(0.27 0.022 55)', mutedForeground: 'oklch(0.47 0.028 60)', up: 'oklch(0.5 0.11 152)', down: 'oklch(0.48 0.185 27.5)',
   series: ['oklch(0.34 0.04 60)', '#123456', 'oklch(0.55 0.09 50)', 'oklch(0.62 0.11 65)', 'oklch(0.58 0.1 40)'],
@@ -55,5 +96,5 @@ check(!hostSource.replace(/import type[\s\S]*?from 'lightweight-charts'\n/, '').
 check(hostSource.includes('pane.moveTo(') && hostSource.includes('.setHeight(') && hostSource.includes('pane.addSeries(') && !/\b(?:ema|rsi|vwap|liquidation)\b/i.test(hostSource), 'analysis host uses generic native pane APIs with no per-feature conditions')
 check(hostSource.includes('import.meta.env.DEV') && hostSource.includes('__vizChartTestHarness') && hostSource.includes('drawing: chartDrawingHost'), 'preview harness and drawing hooks are DEV-only/generic')
 same(CHART_ANALYSIS_MODULES.indicators.map((indicator) => indicator.identity.id), ['cvd', 'ema', 'order-book-imbalance', 'rolling-vwap', 'rolling-vwap-distance', 'rsi', 'time-based-vwap'], 'static registration table installs every indicator in metadata order')
-same(CHART_ANALYSIS_MODULES.drawingTools, [], 'drawing tools stay separate until their registration task')
+same(CHART_ANALYSIS_MODULES.drawingTools.map((tool) => tool.identity.id), ['line', 'rectangle', 'anchored-vwap', 'fixed-range-volume-profile'], 'static registration table installs all four drawing tools')
 console.log(`PASS: chart analysis host checks (${checks} assertions)`)
