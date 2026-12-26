@@ -6,12 +6,13 @@ import { MODULE_METADATA, moduleRegistry } from '../../app/modules.ts'
 import { createModuleRegistry } from '../../app/registry.ts'
 import { analysisMenuOptions } from '../chart/chartHost.ts'
 import { CHART_ANALYSIS_MODULES } from '../chart/analysisModules.ts'
-import { CHART_LAYER_MODULES, createChartLayerAttachment } from '../chart/layerRuntime.ts'
+import { CHART_LAYER_MODULES, createChartLayerAttachment, createChartLayerRuntime } from '../chart/layerRuntime.ts'
 import { BTC_CANDLESTICK_CHART_PRESET, BTC_VWAP_WORKSPACE_PRESET } from '../../workspace/presets/model.ts'
 import {
   CANDLESTICK_CHART_ID, CANDLESTICK_CHART_SUPPORTED_DATA, DEFAULT_CHART_SELECTION, EMPTY_SELECTION, alphaColor, applySelection, chartColors, chartConnectorOptions,
-  chartInstrumentOptions, chartSelectionFromConfig, chartSelectionPatch, compatibleConnectors, createIndicatorLayer, cssColorToRgb, defaultChartSelection,
-  instrumentLabel, instrumentsFor, menuAvailability, restoreChartLayers, selectionRequest, serializeChartLayers, toChartCandles,
+  chartInstrumentOptions, chartLayerSources, chartSelectionFromConfig, chartSelectionPatch, chartWidgetSignature, compatibleConnectors, createChartInstanceStore,
+  createIndicatorLayer, cssColorToRgb, defaultChartSelection, instrumentLabel, instrumentsFor, menuAvailability, restorableChartLayerSources, restoreChartLayers,
+  selectionRequest, serializeChartLayers, toChartCandles,
 } from './chartModel.ts'
 
 let checks = 0
@@ -151,6 +152,45 @@ same(sanitizedLayers[2]?.attachment.source, { connectorId: 'lighter', dataType: 
 check(sanitizedLayers[1]?.attachment.source === undefined, 'invalid source is omitted instead of crashing')
 same(restoreChartLayers(undefined, layerOptions), [], 'absent layer config restores no layers')
 same(restoreChartLayers('bad', layerOptions), [], 'malformed layer config restores no layers without throwing')
+const mismatchedSources = restoreChartLayers([
+  { moduleId: 'liquidation-levels', placement: 'overlay', source: { connectorId: 'marketlens', dataType: 'priceLevels', instrument: 'BTC' } },
+  { moduleId: 'stop-loss-levels', placement: 'overlay', source: { connectorId: 'binance-usdm', dataType: 'liquidations', instrument: 'BTCUSDT' } },
+  { moduleId: 'aggregated-liquidations', placement: 'pane', source: { connectorId: 'marketlens', dataType: 'priceLevels', instrument: 'BTC' } },
+], layerOptions)
+same(mismatchedSources.map((layer) => [layer.attachment.id, layer.attachment.source?.dataType ?? null]), [['liquidation-levels', 'priceLevels'], ['stop-loss-levels', null], ['aggregated-liquidations', null]], 'layer source dataType must match the target layer family')
+// Logical-mount lifecycle, same-ID config reconciliation and StrictMode replay regressions.
+const lifecycleStore = createChartInstanceStore(moduleRegistry), fifthChartWidget = BTC_VWAP_WORKSPACE_PRESET.widgets[4]
+const mountState = lifecycleStore.acquire('preset-btc-vwap-5', fifthChartWidget), siblingState = lifecycleStore.acquire('preset-btc-vwap-5', fifthChartWidget)
+check(siblingState === mountState && mountState.refs === 2 && mountState.selection.timeframe === '1d' && !mountState.hydrated, 'Header and Body share one fresh logical-mount state hydrated from its WidgetConfig')
+mountState.hydrated = true
+const fifthCurrentLayers = serializeChartLayers(restoreChartLayers(fifthChartWidget.settings.layers, layerOptions))
+same(lifecycleStore.reconcile('preset-btc-vwap-5', fifthChartWidget, fifthCurrentLayers), { selectionChanged: false, rehydrateLayers: false }, 'unchanged config re-render keeps hydrated layers')
+lifecycleStore.release('preset-btc-vwap-5', mountState)
+check(lifecycleStore.get('preset-btc-vwap-5') === mountState, 'StrictMode sibling cleanup keeps shared state while the other component remains mounted')
+lifecycleStore.acquire('preset-btc-vwap-5', fifthChartWidget); lifecycleStore.release('preset-btc-vwap-5', mountState); lifecycleStore.release('preset-btc-vwap-5', siblingState)
+check(lifecycleStore.get('preset-btc-vwap-5') === undefined, 'last unmount releases the logical-mount cache')
+const readded = lifecycleStore.acquire('preset-btc-vwap-5', BTC_CANDLESTICK_CHART_PRESET.widget)
+check(readded.selection.timeframe === '1h' && !readded.hydrated && chartWidgetSignature(BTC_CANDLESTICK_CHART_PRESET.widget) !== chartWidgetSignature(fifthChartWidget), 'same-ID re-add hydrates the active WidgetConfig with a distinct signature')
+readded.hydrated = true
+same(lifecycleStore.reconcile('preset-btc-vwap-5', fifthChartWidget, fifthCurrentLayers), { selectionChanged: true, rehydrateLayers: true }, 'same-ID different Workspace/import config rehydrates selection and layers')
+eq(readded.selection.timeframe, '1d', 'external config change restores the new persisted timeframe')
+readded.selection = { ...readded.selection, timeframe: '5m' }
+same(lifecycleStore.reconcile('preset-btc-vwap-5', { ...fifthChartWidget, settings: { ...fifthChartWidget.settings, timeframe: '5m' } }, fifthCurrentLayers), { selectionChanged: false, rehydrateLayers: false }, 'own persisted selection write does not reset layers')
+same(lifecycleStore.reconcile('preset-btc-vwap-5', { ...fifthChartWidget, settings: { ...fifthChartWidget.settings, timeframe: '5m', layers: fifthCurrentLayers } }, fifthCurrentLayers), { selectionChanged: false, rehydrateLayers: false }, 'own persisted layer write does not trigger hydration loops')
+lifecycleStore.release('preset-btc-vwap-5', readded)
+check(lifecycleStore.get('preset-btc-vwap-5') === undefined, 'released logical mount leaves no stale cache')
+const lighterLayers = [{ id: 'aggregated-liquidations', moduleId: 'aggregated-liquidations', placement: 'pane', settings: { intervalMs: 86400000 }, visible: true, paneOrder: 1, source: { connectorId: 'lighter', dataType: 'liquidations', instrument: 'BTCUSDT' } }]
+const replaySources = restorableChartLayerSources(lighterLayers, layerOptions)
+same([replaySources.liquidations, chartLayerSources(restoreChartLayers(lighterLayers, layerOptions)).liquidations], [{ connectorId: 'lighter', dataType: 'liquidations', instrument: 'BTCUSDT' }, { connectorId: 'lighter', dataType: 'liquidations', instrument: 'BTCUSDT' }], 'persisted non-default preset source survives config and layer restoration')
+const replayRuntime = createChartLayerRuntime(), firstSession = replayRuntime.createSession()
+firstSession.setLiquidationsSource(replaySources.liquidations!)
+eq(firstSession.snapshot().sources.liquidations.connectorId, 'lighter', 'first layer session adopts the restored non-default source')
+firstSession.dispose()
+const replayedSession = replayRuntime.createSession()
+eq(replayedSession.snapshot().sources.liquidations.connectorId, 'binance-usdm', 'recreated layer session starts from the default source before restoration')
+replayedSession.setLiquidationsSource(replaySources.liquidations!)
+eq(replayedSession.snapshot().sources.liquidations.connectorId, 'lighter', 'StrictMode session replay reapplies the restored source without rehydration or duplicate layers')
+replayedSession.dispose()
 const toolSource = readFileSync(new URL('./CandlestickChartTool.tsx', import.meta.url), 'utf8')
 const runtimeSource = toolSource.replace(/import type[\s\S]*?from 'lightweight-charts'\n/, '')
 check(!runtimeSource.includes("from 'lightweight-charts'"), 'no static lightweight-charts runtime import')
@@ -159,6 +199,9 @@ check(!/(?:from|import\()\s*['"]ccxt/i.test(toolSource), 'chart Tool has no CCXT
 check(toolSource.includes('createIndicatorLayer(') && toolSource.includes('chartIndicatorRuntime.subscribe('), 'chart Tool adds indicator layers and wires the shared indicator runtime')
 check(toolSource.includes('chartConnectorOptions(') && toolSource.includes('chartInstrumentOptions(') && toolSource.includes('chartIndicatorRuntime.candles'), 'chart Tool builds metadata Connector/Symbol options and reuses the shared candle engine')
 check(toolSource.includes('useWidgetRuntime()') && toolSource.includes('chartSelectionFromConfig(') && toolSource.includes('restoreChartLayers(') && toolSource.includes('serializeChartLayers('), 'chart Tool hydrates defaults/presets and persists selection/layers through the widget runtime bridge')
+check(toolSource.includes('createChartInstanceStore(') && toolSource.includes('chartWidgetSignature(') && toolSource.includes('chartStore.ensure(') && toolSource.includes('chartStore.acquire(') && toolSource.includes('chartStore.release('), 'chart Tool scopes selection and layer caches to logical mounts and the current WidgetConfig signature')
+check(toolSource.includes('chartStore.reconcile(') && toolSource.includes('notifySelection(instanceId)'), 'chart Tool reconciles same-ID config changes and keeps Header/Body selection consistent')
+check(toolSource.includes('restorableChartLayerSources(') && toolSource.includes('chartLayerSources(') && /chartLayerRuntime\.createSession\(\)[\s\S]{0,500}restorableChartLayerSources\(/.test(toolSource), 'chart Tool restores persisted layer sources whenever a layer session is created, independent of layer hydration')
 check(toolSource.includes('attachChartDrawingRuntime(') && toolSource.includes('DrawingSurface') && toolSource.includes('data-chart-drawing-overlay'), 'chart Tool wires the shared drawing runtime, overlay canvas and drawing controls')
 check(toolSource.includes('subscribeChartViewRedraw(') && toolSource.includes('subscribeChartViewRedraw({ timeScale: chart.timeScale(), series }'), 'chart Tool subscribes drawing redraws to horizontal range/size and vertical price-scale view changes')
 const indicatorRuntimeSource = readFileSync(new URL('../chart/indicatorRuntime.ts', import.meta.url), 'utf8')

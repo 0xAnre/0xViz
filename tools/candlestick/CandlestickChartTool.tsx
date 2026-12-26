@@ -20,9 +20,9 @@ import {
 import { attachChartDrawingRuntime, DRAWING_STATUS_LABELS, type ChartDrawingRuntime } from '../chart/drawingRuntime.ts'
 import { drawingSettingControls } from '../drawings/settings.ts'
 import {
-  CANDLESTICK_CHART_ID, CANDLESTICK_CHART_SUPPORTED_DATA, EMPTY_SELECTION, applySelection, chartColors, chartConnectorOptions, chartInstrumentOptions, chartSelectionFromConfig,
-  chartSelectionPatch, createIndicatorLayer, menuAvailability, restoreChartLayers, selectionRequest, serializeChartLayers, toChartCandles,
-  type ChartAppearanceOverrides, type ChartColors, type ChartLayerSourceConfig, type ChartSelection, type SelectionField,
+  CANDLESTICK_CHART_ID, CANDLESTICK_CHART_SUPPORTED_DATA, EMPTY_SELECTION, applySelection, chartColors, chartConnectorOptions, chartInstrumentOptions, chartLayerSources, chartSelectionFromConfig,
+  chartSelectionPatch, chartWidgetSignature, createChartInstanceStore, createIndicatorLayer, menuAvailability, restorableChartLayerSources, restoreChartLayers, selectionRequest, serializeChartLayers, toChartCandles,
+  type ChartAppearanceOverrides, type ChartColors, type ChartLayerSourceConfig, type ChartLayerSourceSet, type SelectionField,
 } from './chartModel.ts'
 import { useWidgetRuntime } from '../../container/widgetRuntime.ts'
 import { useResolvedAppearance } from '../../ui/appearance/appearanceController.ts'
@@ -39,11 +39,11 @@ const MENU_CLASS = 'h-5 max-w-[7.5rem] min-w-0 rounded-sm border border-border b
 const STATUS_LABELS: Record<ChartStatus, string> = { empty: 'Empty', loading: 'Loading', live: 'Live', error: 'Error' }
 const STATUS_DOTS: Record<ChartStatus, string> = { empty: 'bg-muted-foreground', loading: 'bg-chart-2', live: 'bg-up', error: 'bg-down' }
 
-// Per-Container chart widget state shared by the Tool Header menus and Body.
-const selections = new Map<string, ChartSelection>()
+// Per-logical-mount chart widget state shared by the Tool Header menus and Body; released on last unmount.
+const chartStore = createChartInstanceStore(moduleRegistry)
 const selectionListeners = new Map<string, Set<() => void>>()
-// Instances whose persisted/default selection and layers have been hydrated once per page lifetime.
-const hydratedChartLayers = new Set<string>()
+const restoreOptions = { registry: moduleRegistry, indicators: CHART_ANALYSIS_MODULES.indicators, layerModules: CHART_LAYER_MODULES, createLayerAttachment: createChartLayerAttachment }
+const notifySelection = (instanceId: string) => { for (const listener of selectionListeners.get(instanceId) ?? []) listener() }
 const subscribeSelection = (instanceId: string, listener: () => void) => {
   const listeners = selectionListeners.get(instanceId) ?? new Set<() => void>()
   listeners.add(listener)
@@ -52,16 +52,28 @@ const subscribeSelection = (instanceId: string, listener: () => void) => {
 }
 function useChartSelection(instanceId: string) {
   const runtime = useWidgetRuntime()
-  if (!selections.has(instanceId)) selections.set(instanceId, chartSelectionFromConfig(runtime.widget, moduleRegistry))
+  const widgetRef = useRef(runtime.widget)
+  widgetRef.current = runtime.widget
+  chartStore.ensure(instanceId, runtime.widget)
+  useEffect(() => {
+    const state = chartStore.acquire(instanceId, widgetRef.current)
+    return () => chartStore.release(instanceId, state)
+  }, [instanceId])
   const subscribe = useCallback((listener: () => void) => subscribeSelection(instanceId, listener), [instanceId])
-  const selection = useSyncExternalStore(subscribe, () => selections.get(instanceId) ?? EMPTY_SELECTION, () => EMPTY_SELECTION)
+  const selection = useSyncExternalStore(subscribe, () => chartStore.get(instanceId)?.selection ?? EMPTY_SELECTION, () => EMPTY_SELECTION)
   const update = useCallback((field: SelectionField, value: string) => {
-    const next = applySelection(selections.get(instanceId) ?? chartSelectionFromConfig(runtime.widget, moduleRegistry), field, value)
-    selections.set(instanceId, next)
-    for (const listener of selectionListeners.get(instanceId) ?? []) listener()
+    const state = chartStore.get(instanceId)
+    const next = applySelection(state?.selection ?? chartSelectionFromConfig(runtime.widget, moduleRegistry), field, value)
+    if (state) state.selection = next
+    notifySelection(instanceId)
     runtime.update(chartSelectionPatch(next))
   }, [instanceId, runtime])
   return [selection, update] as const
+}
+function applyLayerSources(session: ChartLayerSession | null, sources: ChartLayerSourceSet): void {
+  if (!session) return
+  if (sources.liquidations) session.setLiquidationsSource(sources.liquidations)
+  if (sources.priceLevels) session.setPriceLevelsSource(sources.priceLevels)
 }
 const stopDrag = (event: { stopPropagation(): void }): void => event.stopPropagation()
 type LayerFamily = 'liquidations' | 'price-levels'
@@ -193,6 +205,7 @@ export function CandlestickChartBody({ instanceId }: ToolViewProps) {
   useEffect(() => {
     const session = chartLayerRuntime.createSession()
     layerSessionRef.current = session
+    applyLayerSources(session, restorableChartLayerSources(runtime.widget?.settings.layers, restoreOptions))
     const applySnapshot = (snapshot: ChartLayerSessionSnapshot) => {
       for (const [id, frame] of Object.entries(snapshot.frames)) {
         if (frame.markers !== undefined) setAnalysisLayerMarkers(instanceId, id, frame.markers)
@@ -209,27 +222,23 @@ export function CandlestickChartBody({ instanceId }: ToolViewProps) {
     }
   }, [instanceId])
 
+  const configSignature = chartWidgetSignature(runtime.widget)
   useEffect(() => {
-    if (hydratedChartLayers.has(instanceId)) return
-    hydratedChartLayers.add(instanceId)
-    const restored = restoreChartLayers(runtime.widget?.settings.layers, {
-      registry: moduleRegistry, indicators: CHART_ANALYSIS_MODULES.indicators, layerModules: CHART_LAYER_MODULES, createLayerAttachment: createChartLayerAttachment,
-    })
+    const state = chartStore.get(instanceId)
+    if (!state) return
+    const change = chartStore.reconcile(instanceId, runtime.widget, serializeChartLayers(chartAnalysisState(instanceId).layers))
+    if (change.selectionChanged) notifySelection(instanceId)
+    if (state.hydrated && !change.rehydrateLayers) return
+    const restored = restoreChartLayers(runtime.widget?.settings.layers, restoreOptions)
     for (const existing of [...chartAnalysisState(instanceId).layers]) removeAnalysisLayer(instanceId, existing.attachment.id)
     let paneOrder = 0
     const staged = restored.map((layer) => layer.attachment.placement === 'pane' && layer.attachment.visible
       ? { ...layer, attachment: { ...layer.attachment, paneOrder: ++paneOrder } } : layer)
     pendingLayerOrderRef.current = restored.some((layer, index) => layer.attachment.paneOrder !== staged[index].attachment.paneOrder) ? restored : null
     for (const layer of staged) attachAnalysisLayer(instanceId, layer)
-    const session = layerSessionRef.current
-    if (!session) return
-    for (const family of ['liquidations', 'price-levels'] as const) {
-      if (!restored.some((layer) => chartLayerDefinition(layer.attachment.moduleId)?.family === family)) continue
-      const source = layerSourceForFamily(restored, family)
-      if (family === 'liquidations') session.setLiquidationsSource(source)
-      else session.setPriceLevelsSource(source)
-    }
-  }, [instanceId])
+    applyLayerSources(layerSessionRef.current, chartLayerSources(restored))
+    state.hydrated = true
+  }, [configSignature, instanceId])
 
   useEffect(() => {
     const restoredOrder = pendingLayerOrderRef.current
@@ -246,7 +255,7 @@ export function CandlestickChartBody({ instanceId }: ToolViewProps) {
       })
     })
     return () => { cancelled = true; cancelAnimationFrame(first); if (second !== 0) cancelAnimationFrame(second) }
-  }, [ready, instanceId])
+  }, [configSignature, ready, instanceId])
 
   useEffect(() => {
     const host = hostRef.current
@@ -334,8 +343,9 @@ export function CandlestickChartBody({ instanceId }: ToolViewProps) {
   useEffect(() => {
     const session = layerSessionRef.current
     if (!session) return
-    const activeLayerIds = chartLayerAttachments.map((layer) => layer.attachment.moduleId)
-    const visibility = Object.fromEntries(chartLayerAttachments.map((layer) => [layer.attachment.moduleId, layer.attachment.visible]))
+    const layers = chartAnalysisState(instanceId).layers.filter((layer) => isChartLayerModule(layer.attachment.moduleId))
+    const activeLayerIds = layers.map((layer) => layer.attachment.moduleId)
+    const visibility = Object.fromEntries(layers.map((layer) => [layer.attachment.moduleId, layer.attachment.visible]))
     session.sync({ activeLayerIds, selectionReady: request !== undefined, intervalMs: request ? timeframeIntervalMs(request.timeframe) : undefined, visibility })
   }, [chartLayerKey, requestKey, instanceId])
 

@@ -74,8 +74,18 @@ export function selectionRequest(selection: ChartSelection): CandleSeriesRequest
   if (!selection.connectorId || !selection.instrument || !selection.timeframe) return undefined
   return { connectorId: selection.connectorId, dataType: 'candles', instrument: selection.instrument, timeframe: selection.timeframe }
 }
-export interface ChartWidgetConfig { readonly connectorId?: string; readonly instrument?: string; readonly settings?: JsonObject }
+export interface ChartWidgetConfig { readonly containerId?: string; readonly toolId?: string; readonly dataType?: string; readonly connectorId?: string; readonly instrument?: string; readonly settings?: JsonObject }
 export interface ChartSelectionPatch { readonly connectorId?: string; readonly dataType: 'candles'; readonly instrument?: string; readonly settings: JsonObject }
+export interface ChartConfigSelection { readonly connectorId: string; readonly instrument: string; readonly timeframe: string }
+function chartConfigSelection(widget: ChartWidgetConfig | undefined): ChartConfigSelection {
+  const timeframe = widget?.settings?.timeframe
+  return { connectorId: typeof widget?.connectorId === 'string' ? widget.connectorId : '', instrument: typeof widget?.instrument === 'string' ? widget.instrument : '', timeframe: typeof timeframe === 'string' ? timeframe : '' }
+}
+/** Stable signature of the chart-relevant WidgetConfig fields; drives same-ID config reconciliation. */
+export function chartWidgetSignature(widget: ChartWidgetConfig | undefined): string {
+  const selection = chartConfigSelection(widget), layersKey = JSON.stringify(widget?.settings?.layers ?? null)
+  return JSON.stringify([widget?.containerId ?? '', widget?.toolId ?? '', widget?.dataType ?? '', selection.connectorId, selection.instrument, selection.timeframe, layersKey])
+}
 function isValidSelection(selection: ChartSelection, registry: MetadataRegistry): selection is ChartSelection & { timeframe: Timeframe } {
   const connector = connectorRecord(registry, selection.connectorId)
   if (!connector || !registry.checkCompatibility(CANDLESTICK_CHART_ID, connector.id).compatible) return false
@@ -89,12 +99,8 @@ export function defaultChartSelection(registry: MetadataRegistry): ChartSelectio
 }
 /** Restores a complete persisted selection when valid and compatible; otherwise falls back to the BTC Perp default. */
 export function chartSelectionFromConfig(config: ChartWidgetConfig | undefined, registry: MetadataRegistry): ChartSelection {
-  const timeframe = config?.settings?.timeframe
-  const candidate: ChartSelection = {
-    connectorId: typeof config?.connectorId === 'string' ? config.connectorId : '',
-    instrument: typeof config?.instrument === 'string' ? config.instrument : '',
-    timeframe: typeof timeframe === 'string' ? timeframe as Timeframe : '',
-  }
+  const raw = chartConfigSelection(config)
+  const candidate: ChartSelection = { connectorId: raw.connectorId, instrument: raw.instrument, timeframe: raw.timeframe as Timeframe | '' }
   return isValidSelection(candidate, registry) ? candidate : defaultChartSelection(registry)
 }
 /** WidgetConfig patch for a selection change; empty fields are omitted so storage stays parseable. */
@@ -134,10 +140,17 @@ function genericLayerSettings(raw: unknown): AnalysisSettings {
   for (const [key, value] of Object.entries(raw)) if (isPrimitiveSetting(value)) settings[key] = value
   return settings
 }
-function layerSource(raw: unknown, registry: MetadataRegistry): ChartLayerSourceConfig | undefined {
+const LAYER_SOURCE_DATA_TYPES: readonly string[] = ['liquidations', 'priceLevels', 'accountFills']
+/** Layer metadata capabilities name the data family each layer module consumes; sources must match it. */
+const layerSourceDataType = (registry: MetadataRegistry, moduleId: string): string | undefined => {
+  const metadata = registry.list().find((record) => record.id === moduleId && record.type === 'layer')
+  return metadata?.type === 'layer' ? metadata.capabilities.find((capability) => LAYER_SOURCE_DATA_TYPES.includes(capability)) : undefined
+}
+function layerSource(raw: unknown, registry: MetadataRegistry, moduleId: string): ChartLayerSourceConfig | undefined {
   if (!isPlainRecord(raw)) return undefined
   const { connectorId, dataType, instrument } = raw
   if (typeof connectorId !== 'string' || typeof dataType !== 'string' || typeof instrument !== 'string' || !connectorId.trim() || !dataType.trim() || !instrument.trim()) return undefined
+  if (dataType !== layerSourceDataType(registry, moduleId)) return undefined
   const connector = connectorRecord(registry, connectorId)
   if (!connector) return undefined
   const supplied = connector.capabilities.some((capability) => capability.dataType === dataType && capability.instruments.includes(instrument))
@@ -159,7 +172,7 @@ export function parseChartLayerConfigs(raw: unknown, options: Pick<ChartLayerRes
     const visible = typeof item.visible === 'boolean' ? item.visible : true
     const paneOrder = typeof item.paneOrder === 'number' && Number.isFinite(item.paneOrder) ? item.paneOrder : undefined
     const settings = indicator ? indicatorLayerSettings(indicator, item.settings) : genericLayerSettings(item.settings)
-    const source = layerSource(item.source, options.registry)
+    const source = layerSource(item.source, options.registry, moduleId)
     specs.push({ ...(id === undefined ? {} : { id }), moduleId, placement, settings, visible, ...(placement === 'pane' && paneOrder !== undefined ? { paneOrder } : {}), ...(source === undefined ? {} : { source }) })
   }
   return specs
@@ -202,6 +215,67 @@ export function serializeChartLayers(layers: readonly ChartLayerSeries[]): JsonO
     ...(attachment.paneOrder === undefined ? {} : { paneOrder: attachment.paneOrder }),
     ...(attachment.source === undefined ? {} : { source: { connectorId: attachment.source.connectorId, dataType: attachment.source.dataType, instrument: attachment.source.instrument } }),
   }))
+}
+export interface ChartLayerSourceSet { readonly liquidations?: ChartLayerSourceConfig; readonly priceLevels?: ChartLayerSourceConfig }
+/** First validated per-family source from hydrated layers, used to restore layer sessions on mount and StrictMode replay. */
+export function chartLayerSources(layers: readonly ChartLayerSeries[]): ChartLayerSourceSet {
+  const sources: { liquidations?: ChartLayerSourceConfig; priceLevels?: ChartLayerSourceConfig } = {}
+  for (const layer of layers) {
+    const source = layer.attachment.source as unknown as ChartLayerSourceConfig | undefined
+    if (source?.dataType === 'liquidations' && sources.liquidations === undefined) sources.liquidations = source
+    else if (source?.dataType === 'priceLevels' && sources.priceLevels === undefined) sources.priceLevels = source
+  }
+  return sources
+}
+export const restorableChartLayerSources = (raw: unknown, options: ChartLayerRestoreOptions): ChartLayerSourceSet => chartLayerSources(restoreChartLayers(raw, options))
+export interface ChartInstanceState { selection: ChartSelection; configSelection: ChartConfigSelection; configLayersKey: string; configSignature: string; hydrated: boolean; refs: number }
+export interface ChartInstanceChange { readonly selectionChanged: boolean; readonly rehydrateLayers: boolean }
+export interface ChartInstanceStore {
+  get(instanceId: string): ChartInstanceState | undefined; ensure(instanceId: string, widget?: ChartWidgetConfig): ChartInstanceState
+  acquire(instanceId: string, widget?: ChartWidgetConfig): ChartInstanceState; release(instanceId: string, state: ChartInstanceState): void
+  reconcile(instanceId: string, widget: ChartWidgetConfig | undefined, currentLayers: readonly JsonObject[]): ChartInstanceChange
+}
+const sameConfigSelection = (left: ChartConfigSelection, right: ChartConfigSelection): boolean => left.connectorId === right.connectorId && left.instrument === right.instrument && left.timeframe === right.timeframe
+const selectionConfig = (selection: ChartSelection): ChartConfigSelection => ({ connectorId: selection.connectorId, instrument: selection.instrument, timeframe: selection.timeframe })
+/** Logical-mount-scoped chart cache: Header and Body share one entry, released on last unmount, reconciled against WidgetConfig changes. */
+export function createChartInstanceStore(registry: MetadataRegistry): ChartInstanceStore {
+  const states = new Map<string, ChartInstanceState>()
+  const create = (widget: ChartWidgetConfig | undefined): ChartInstanceState => ({
+    selection: chartSelectionFromConfig(widget, registry), configSelection: chartConfigSelection(widget), configLayersKey: JSON.stringify(widget?.settings?.layers ?? null),
+    configSignature: chartWidgetSignature(widget), hydrated: false, refs: 0,
+  })
+  return {
+    get: (instanceId) => states.get(instanceId),
+    ensure(instanceId, widget) {
+      const state = states.get(instanceId) ?? create(widget)
+      states.set(instanceId, state)
+      return state
+    },
+    acquire(instanceId, widget) {
+      const current = states.get(instanceId), state = current && (current.refs > 0 || current.configSignature === chartWidgetSignature(widget)) ? current : create(widget)
+      states.set(instanceId, state); state.refs += 1
+      return state
+    },
+    release(instanceId, state) {
+      if (state.refs > 0) state.refs -= 1
+      if (state.refs === 0 && states.get(instanceId) === state) states.delete(instanceId)
+    },
+    reconcile(instanceId, widget, currentLayers) {
+      const state = states.get(instanceId)
+      if (!state) return { selectionChanged: false, rehydrateLayers: false }
+      const selection = chartConfigSelection(widget), layersKey = JSON.stringify(widget?.settings?.layers ?? null)
+      const selectionUnchanged = sameConfigSelection(selection, state.configSelection), layersUnchanged = layersKey === state.configLayersKey
+      let selectionChanged = false
+      if (!selectionUnchanged && !sameConfigSelection(selection, selectionConfig(state.selection))) {
+        const next = chartSelectionFromConfig(widget, registry)
+        selectionChanged = !sameConfigSelection(selectionConfig(next), selectionConfig(state.selection))
+        state.selection = next
+      }
+      const rehydrateLayers = !layersUnchanged && layersKey !== JSON.stringify(currentLayers)
+      state.configSelection = selection; state.configLayersKey = layersKey; state.configSignature = chartWidgetSignature(widget)
+      return { selectionChanged, rehydrateLayers }
+    },
+  }
 }
 
 function oklchToRgb(lightness: number, chroma: number, hue: number): string {
