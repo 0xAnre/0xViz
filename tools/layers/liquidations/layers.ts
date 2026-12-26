@@ -2,7 +2,7 @@ import type { AnalysisSeriesDescriptor, LayerAttachment, Liquidation, Liquidatio
 import type { LiquidationsEngine, LiquidationsStreamRequest, StreamSettings } from '../../../engine/index.ts'
 import type { ChartLayerSeries } from '../../chart/chartHost.ts'
 import { aggregateLiquidations, toHistogramSeries, type AggregationResult, type CandleOpenTime, type LiquidationBucket } from './aggregation.ts'
-import { mapLiquidationEventMarks, type EventMarksResult, type LiquidationEventMark, type LiquidationTheme } from './eventMarks.ts'
+import { mapLiquidationEventMarks, sanitizeLiquidationEventMarksSettings, type EventMarksResult, type LiquidationEventMark, type LiquidationTheme } from './eventMarks.ts'
 
 export const AGGREGATED_LIQUIDATIONS_ID = 'aggregated-liquidations', LIQUIDATION_EVENT_MARKS_ID = 'liquidation-event-marks'
 export const AGGREGATED_LIQUIDATIONS_NAME = 'Aggregated Liquidations', LIQUIDATION_EVENT_MARKS_NAME = 'Liquidation Event Marks'
@@ -28,6 +28,8 @@ export interface LiquidationLayersSnapshot {
 export interface LiquidationLayersOptions {
   readonly engine: LiquidationsEngine; readonly connectorId: string; readonly instrument: string; readonly intervalMs: number
   readonly settings?: StreamSettings; readonly candles?: readonly CandleOpenTime[]; readonly maxEvents?: number
+  /** Saved Liquidation Event Marks settings (0xDeck defaults when absent); sanitized once per controller. */
+  readonly eventMarksSettings?: unknown
 }
 export interface LiquidationLayersController {
   snapshot(): LiquidationLayersSnapshot; subscribe(listener: (snapshot: LiquidationLayersSnapshot) => void): () => void
@@ -36,6 +38,7 @@ export interface LiquidationLayersController {
 /** One shared liquidations subscription feeds both layers; snapshots are immutable and computed once per update. */
 export function createLiquidationLayers(options: LiquidationLayersOptions): LiquidationLayersController {
   const requestedMaxEvents = options.maxEvents, maxEvents = requestedMaxEvents !== undefined && Number.isFinite(requestedMaxEvents) && requestedMaxEvents >= 1 ? Math.floor(requestedMaxEvents) : 4096, source: LiquidationSource = { connectorId: options.connectorId, dataType: 'liquidations', instrument: options.instrument }
+  const eventMarksSettings = sanitizeLiquidationEventMarksSettings(options.eventMarksSettings)
   const listeners = new Set<(snapshot: LiquidationLayersSnapshot) => void>()
   let intervalMs = options.intervalMs, candles = [...(options.candles ?? [])], events: Liquidation[] = [], started = false, error: string | undefined, unavailable: string | undefined, subscription: LiquidationsSubscription | undefined
   const invalidReason = (): string | undefined =>
@@ -50,13 +53,13 @@ export function createLiquidationLayers(options: LiquidationLayersOptions): Liqu
     return { id, label, source, status, ...(message === undefined ? {} : { message }), eventCount: events.length, pointCount, skippedCount }
   }
   const build = (): LiquidationLayersSnapshot => {
-    const aggregation: AggregationResult = aggregateLiquidations(events, intervalMs), marks = mapLiquidationEventMarks(events, candles, intervalMs), series = toHistogramSeries(aggregation.buckets)
+    const aggregation: AggregationResult = aggregateLiquidations(events, intervalMs), marks = mapLiquidationEventMarks(events, candles, intervalMs, eventMarksSettings), series = toHistogramSeries(aggregation.buckets)
     const aggregated: ChartLayerSeries = {
       attachment: { id: `${AGGREGATED_LIQUIDATIONS_ID}-1`, moduleId: AGGREGATED_LIQUIDATIONS_ID, placement: 'pane', settings: { intervalMs }, visible: true, paneOrder: 1 },
       descriptors: LIQUIDATION_DESCRIPTORS, series,
     }
     const eventMarks: LiquidationEventMarksLayer = {
-      attachment: { id: `${LIQUIDATION_EVENT_MARKS_ID}-1`, moduleId: LIQUIDATION_EVENT_MARKS_ID, placement: 'overlay', settings: { intervalMs }, visible: true }, marks: marks.marks,
+      attachment: { id: `${LIQUIDATION_EVENT_MARKS_ID}-1`, moduleId: LIQUIDATION_EVENT_MARKS_ID, placement: 'overlay', settings: { intervalMs, ...eventMarksSettings }, visible: true }, marks: marks.marks,
     }
     const statuses = [
       statusFor(AGGREGATED_LIQUIDATIONS_ID, AGGREGATED_LIQUIDATIONS_NAME, series.reduce((total, item) => total + item.points.length, 0), aggregation.skipped),
